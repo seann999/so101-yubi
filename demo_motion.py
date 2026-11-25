@@ -37,7 +37,7 @@ import math
 import time
 
 import numpy as np
-from scservo_sdk import PortHandler, PacketHandler, COMM_SUCCESS
+from scservo_sdk import PortHandler, PacketHandler, GroupSyncRead, GroupSyncWrite, COMM_SUCCESS
 
 import so107_yubi as sy
 
@@ -57,11 +57,12 @@ ALIASES = {v: k for k, v in sy.SHORT_NAMES.items()}
 
 
 class Arm:
-    def __init__(self, port, calib, joints, limp=()):
+    def __init__(self, port, calib, joints, limp=(), use_sync=True):
         self.ph = PortHandler(port)
         if not self.ph.openPort() or not self.ph.setBaudRate(1_000_000):
             raise SystemExit(f"Could not open {port}")
         self.pk = PacketHandler(0)
+        self.use_sync, self.sync_fail = use_sync, 0
         self.calib = calib
         self.names = [n for n, _, _ in joints if n in calib and n not in set(limp)]
         # URDF limits narrowed by calibration soft limits (cable / physical stops)
@@ -82,6 +83,12 @@ class Arm:
                 raise SystemExit(f"{n} (ID {sid}) is not in position mode; refusing to move it")
             self.eeprom[n] = (self.r2(sid, ADDR_MIN_ANGLE), self.r2(sid, ADDR_MAX_ANGLE))
             self.saved[n] = (self.r2(sid, ADDR_TORQUE_LIMIT), self.r2(sid, ADDR_GOAL_SPEED), self.r1(sid, ADDR_ACC))
+
+        if self.use_sync:
+            self.sync_r = GroupSyncRead(self.ph, self.pk, sy.ADDR_PRESENT_POSITION, 2)
+            self.sync_w = GroupSyncWrite(self.ph, self.pk, ADDR_GOAL_POSITION, 2)
+            for n in self.names:
+                self.sync_r.addParam(self.id[n])
 
     # --- bus ---
     def r1(self, sid, a):
@@ -108,7 +115,26 @@ class Arm:
         self.pk.write2ByteTxRx(self.ph, sid, a, int(v))
 
     def ticks(self):
+        """Present positions of all motors: one sync read (~1.5 ms for 7), individual reads as fallback."""
+        if self.use_sync:
+            for _ in range(3):
+                if self.sync_r.txRxPacket() == COMM_SUCCESS and all(
+                        self.sync_r.isAvailable(self.id[n], sy.ADDR_PRESENT_POSITION, 2) for n in self.names):
+                    return {n: self.sync_r.getData(self.id[n], sy.ADDR_PRESENT_POSITION, 2) for n in self.names}
+            self.sync_fail += 1
         return {n: self.r2(self.id[n], sy.ADDR_PRESENT_POSITION) for n in self.names}
+
+    def write_goals(self, goals):
+        """{joint: tick} in one sync-write packet (no replies), or one write per motor."""
+        if not self.use_sync:
+            for n, t in goals.items():
+                self.w2(self.id[n], ADDR_GOAL_POSITION, t)
+            return
+        self.sync_w.clearParam()
+        for n, t in goals.items():
+            t = int(t)
+            self.sync_w.addParam(self.id[n], [t & 0xFF, (t >> 8) & 0xFF])
+        self.sync_w.txPacket()
 
     # --- q <-> ticks (roll joints unwrapped, everything clamped for commands) ---
     def q_of(self, n, t):
@@ -147,10 +173,9 @@ class Arm:
         """Send goals qs {joint: rad}. `expect` {joint: rad}: where each joint should be right now,
         if not at its goal; e.g. with the command sent ahead to cover the motors' lag, the
         watchdog compares against the plan, not the lead goal."""
-        for n, q in qs.items():
-            t = self.tick_of(n, q)
-            self.goal[n] = t
-            self.w2(self.id[n], ADDR_GOAL_POSITION, t)
+        goals = {n: self.tick_of(n, q) for n, q in qs.items()}
+        self.goal.update(goals)
+        self.write_goals(goals)
         self.check({n: self.tick_of(n, q) for n, q in expect.items()} if expect else None)
 
     def check(self, expect_ticks=None):

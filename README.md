@@ -68,6 +68,14 @@ The motors run ~100 ms behind their goal, lift/elbow sag 15–20 ticks, and join
 reversals; `ik_motion.py` sends each joint ahead of the plan by its lag plus bias and a
 friction step, and its watchdog checks against the plan (so lag alone no longer trips it).
 
+Motor gains: `uv run python servo_gains.py` reads P/D/I; `--ids 2,3 --p 24` sets them (torque off only,
+logged to `calib/gains_log.jsonl`). LeRobot's setup leaves P at 16 (factory 32); all six arm joints
+are at 24 since 2026-11-25 (gripper 16). On lift/elbow that cut lag 95 -> 55 ms, sag by ~30 % and
+time stuck mid-motion 30 % -> 10 %. Refit `calib/tracking.json` after a gain change.
+
+Bus: `Arm` uses sync write for goals and sync read for positions (~2 ms per cycle for all 7,
+vs ~10 ms one at a time), so `ik_motion.py` runs at 100 Hz.
+
 Only one program can hold the serial port: stop `live_viz.py` before running anything else
 (`demo_motion.py` has its own MeshCat view).
 

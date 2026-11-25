@@ -291,7 +291,7 @@ def main():
     ap.add_argument("--scale", type=float, default=1.0, help="shape size factor")
     ap.add_argument("--bpm", type=float, default=60.0, help="dance tempo")
     ap.add_argument("--dance-amp", type=float, default=1.0, help="dance amplitude factor")
-    ap.add_argument("--max-vel", type=float, default=1.0, help="joint speed cap for the shapes, rad/s")
+    ap.add_argument("--max-vel", type=float, default=1.5, help="joint speed cap for the shapes, rad/s")
     ap.add_argument("--dance-max-vel", type=float, default=1.6, help="joint speed cap for the dance, rad/s")
     ap.add_argument("--grip-max-vel", type=float, default=4.0, help="gripper speed cap, rad/s")
     ap.add_argument("--max-ik-err", type=float, default=2.0, help="mm")
@@ -302,7 +302,7 @@ def main():
     ap.add_argument("--grip-torque", type=int, default=250)
     ap.add_argument("--goal-speed", type=int, default=0, help="arm motor speed cap ticks/s (0 = 1.3 x the plan's fastest arm joint)")
     ap.add_argument("--acc", type=int, default=0, help="motor acceleration, x100 ticks/s^2 (0 = 1.5 x the plan's peak, max 254)")
-    ap.add_argument("--rate", type=float, default=40.0)
+    ap.add_argument("--rate", type=float, default=100.0, help="control rate, Hz (sync read/write: ~2 ms per cycle)")
     ap.add_argument("--comp", default=str(sy.HERE / "calib" / "tracking.json"),
                     help="tracking compensation from fit_tracking.py (lead, bias, friction per joint)")
     ap.add_argument("--no-comp", action="store_true", help="send the plan as is")
@@ -379,8 +379,12 @@ def main():
         for s in segs:
             draw_path(viewer, s["name"], s["path"], 0xff00aa if s["name"] == "dance" else 0xff6600)
 
+    last_show = [0.0]
+
     def show(q):
-        if viewer:
+        """MeshCat at <= 25 Hz so drawing never holds up the control loop."""
+        if viewer and time.time() - last_show[0] > 0.04:
+            last_show[0] = time.time()
             viewer.display(q)
 
     def stream(seg, send):
@@ -582,7 +586,7 @@ def main():
                                    - solver.fk(solver.to_q(m, q_home)).translation) * 1000 for p, m in rr]
             stats[name] = dict(joint_mean=float(np.mean(terr)), joint_max=float(np.max(terr)),
                                tip_mean=float(np.mean(perr)), tip_max=float(np.max(perr)))
-        rl.close(status=status, motors_end=end_status, tracking=stats)
+        rl.close(status=status, motors_end=end_status, tracking=stats, sync_read_failures=arm.sync_fail)
         if stats:
             print(f"\nTracking vs plan (recorded in {rl.dir}):")
             print(f"  {'segment':8s} {'joint err ticks':>16s}   {'tip err mm':>12s}")
@@ -601,8 +605,10 @@ def load_comp(path):
 
 
 def motor_status(arm):
-    """Voltage (V) and temperature (C) of every motor."""
-    return {sy.SHORT_NAMES[n]: {"V": arm.r1(arm.id[n], 62) / 10.0, "C": arm.r1(arm.id[n], 63)} for n in arm.names}
+    """Voltage (V), temperature (C) and position gains (P/D/I) of every motor."""
+    return {sy.SHORT_NAMES[n]: {"V": arm.r1(arm.id[n], 62) / 10.0, "C": arm.r1(arm.id[n], 63),
+                                "P": arm.r1(arm.id[n], 21), "D": arm.r1(arm.id[n], 22), "I": arm.r1(arm.id[n], 23)}
+            for n in arm.names}
 
 
 if __name__ == "__main__":
