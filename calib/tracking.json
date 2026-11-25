@@ -1,0 +1,61 @@
+{
+  "_note": "Tracking compensation for ik_motion.py, ticks / s. Fitted by fit_tracking.py; valid near the poses it was fitted on (around home).",
+  "_source": "ik_motion_log.csv, runs/20261125-234049_ik_motion",
+  "_fitted": "2026-11-25T23:42:37",
+  "right_joint1": {
+    "lag": 0.095,
+    "bias": 1.22,
+    "fric": 1.382,
+    "rms_after": 2.615,
+    "rms_this_run": 10.978,
+    "v0": 0.05
+  },
+  "right_joint2": {
+    "lag": 0.095,
+    "bias": -14.196,
+    "fric": 7.664,
+    "rms_after": 7.741,
+    "rms_this_run": 19.292,
+    "v0": 0.05
+  },
+  "right_joint3": {
+    "lag": 0.095,
+    "bias": -20.531,
+    "fric": 8.486,
+    "rms_after": 9.436,
+    "rms_this_run": 28.203,
+    "v0": 0.05
+  },
+  "right_joint4": {
+    "lag": 0.095,
+    "bias": 0.28,
+    "fric": 0.733,
+    "rms_after": 2.458,
+    "rms_this_run": 16.663,
+    "v0": 0.05
+  },
+  "right_joint5": {
+    "lag": 0.095,
+    "bias": 5.254,
+    "fric": 2.837,
+    "rms_after": 3.758,
+    "rms_this_run": 13.723,
+    "v0": 0.05
+  },
+  "right_joint6": {
+    "lag": 0.1,
+    "bias": 0.228,
+    "fric": 0.0,
+    "rms_after": 2.24,
+    "rms_this_run": 18.748,
+    "v0": 0.05
+  },
+  "right_joint7": {
+    "lag": 0.11,
+    "bias": -7.484,
+    "fric": 0.941,
+    "rms_after": 1.545,
+    "rms_this_run": 16.045,
+    "v0": 0.05
+  }
+}

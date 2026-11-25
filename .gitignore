@@ -1,3 +1,5 @@
 .venv/
 __pycache__/
 *.json.bak
+ik_motion_log.csv
+runs/

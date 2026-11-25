@@ -46,7 +46,27 @@ uv run python calibrate_gripper.py close --dir -1     # creep closed at 15% torq
 uv run python demo_motion.py --dry-run                # check motion: plan shown in MeshCat, no torque
 uv run python demo_motion.py                          # same, for real (asks first, soft release at the end)
 uv run python demo_motion.py --save-home              # pose the arm by hand, record it as calib/home.json
+uv run python ik_motion.py --sim                      # IK shapes + dance, model only (no hardware)
+uv run python ik_motion.py --check                    # plan + safety checks only
+uv run python ik_motion.py                            # for real: shapes then dance, tracking report at the end
+uv run python ik_motion.py --routine circle,pivot     # pick routines; --scale, --bpm, --dance-amp
 ```
+
+`ik.py` holds the IK (damped least squares on `right_gripper_tip`, 6D pose over the six arm joints,
+limits enforced) and a clearance check from the collision meshes. `ik_motion.py` plans every routine
+up front and refuses to run if the IK misses, a joint leaves its limits or the motor EEPROM range,
+a joint goes faster than the cap, a link goes within 4 cm of the table, or the gripper comes within
+2 cm of the base/upper arm. Every real run is recorded to `runs/<time>_ik_motion/` (`runlog.py`: `meta.json` with args,
+calibration, motor voltage/temperature and how it ended; `events.jsonl`; `samples.csv` with
+plan / command / measured per joint every cycle, flushed as it goes so a watchdog trip keeps the data).
+
+```
+uv run python fit_tracking.py                 # fit lag / gravity bias / stiction from the latest run -> calib/tracking.json
+uv run python ik_motion.py --no-comp          # compare without it
+```
+The motors run ~100 ms behind their goal, lift/elbow sag 15–20 ticks, and joints stick at
+reversals; `ik_motion.py` sends each joint ahead of the plan by its lag plus bias and a
+friction step, and its watchdog checks against the plan (so lag alone no longer trips it).
 
 Only one program can hold the serial port: stop `live_viz.py` before running anything else
 (`demo_motion.py` has its own MeshCat view).
@@ -86,4 +106,4 @@ Gripper: the URDF range is −0.113 rad (pads touching) to 0.663 rad (38° open)
   shows it there; commands clamp to the limit, so on torque-on it is pulled up to 1040.
 
 ## Not done yet
-- Teleop / IK (`quest_teleop_real.py`, `arm_ik.py`, `so100_system.py` in alohamini) not ported.
+- Teleop (`quest_teleop_real.py`, `so100_system.py` in alohamini) not ported; IK is `ik.py`.

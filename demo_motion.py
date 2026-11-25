@@ -143,22 +143,25 @@ class Arm:
             self.w1(sid, sy.ADDR_TORQUE_ENABLE, 1)
         self.t_enable = time.time()
 
-    def command(self, qs):
+    def command(self, qs, expect=None):
+        """Send goals qs {joint: rad}. `expect` {joint: rad}: where each joint should be right now,
+        if not at its goal; e.g. with the command sent ahead to cover the motors' lag, the
+        watchdog compares against the plan, not the lead goal."""
         for n, q in qs.items():
             t = self.tick_of(n, q)
             self.goal[n] = t
             self.w2(self.id[n], ADDR_GOAL_POSITION, t)
-        self.check()
+        self.check({n: self.tick_of(n, q) for n, q in expect.items()} if expect else None)
 
-    def check(self):
-        """Runaway watchdog: read every motor and compare with its last goal. A joint that is far
-        off AND moving away from its goal, or very far off once the start-up pull is over, gets
-        its torque cut at once; the others hold; then RunawayError."""
+    def check(self, expect_ticks=None):
+        """Runaway watchdog: read every motor and compare with its last goal (or expect_ticks).
+        A joint that is far off AND moving away from it, or very far off once the start-up pull
+        is over, gets its torque cut at once; the others hold; then RunawayError."""
         now = time.time()
         meas = self.ticks()
         self.last_meas = meas
         for n, t in meas.items():
-            g = self.goal.get(n)
+            g = (expect_ticks or {}).get(n, self.goal.get(n))
             if g is None:
                 continue
             err = g - t
