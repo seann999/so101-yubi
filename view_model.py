@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""
+view_model.py — show the SO107 + YUBI URDF in MeshCat without hardware.
+
+    uv run python view_model.py                 # zero pose, gripper cycling open/closed
+    uv run python view_model.py --static        # zero pose, gripper still
+    uv run python view_model.py --q 0 1.5 -1.5 0 0 0 0.3   # a pose (rad, right_joint1..7)
+"""
+import argparse
+import math
+import time
+
+import so107_yubi as sy
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--q", type=float, nargs="*", default=None, help="joint values, right_joint1..7 (rad)")
+    ap.add_argument("--static", action="store_true", help="don't animate the gripper")
+    args = ap.parse_args()
+
+    joints = sy.urdf_joints()
+    v = sy.Viewer()
+    for i, (name, lo, hi) in enumerate(joints):
+        val = args.q[i] if args.q and i < len(args.q) else 0.0
+        v.set(name, min(max(val, lo), hi))
+    v.display()
+    print("Joints:", ", ".join(f"{sy.SHORT_NAMES[n]}={v.q[v.qidx[n]]:+.2f}" for n, _, _ in joints))
+    print("Ctrl-C to quit.")
+
+    glo, ghi = next((lo, hi) for n, lo, hi in joints if n == "right_joint7")
+    t0 = time.time()
+    try:
+        while True:
+            if not args.static:
+                a = 0.5 - 0.5 * math.cos((time.time() - t0) * 2 * math.pi / 4.0)  # 4 s cycle
+                v.set("right_joint7", glo + a * (ghi - glo))
+                v.display()
+            time.sleep(1 / 30)
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

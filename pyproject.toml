@@ -1,0 +1,15 @@
+[project]
+name = "so101-yubi"
+version = "0.1.0"
+description = "SO107 (SO-101 + forearm roll) right arm with the YUBI Lite SP gripper: URDF, calibration, live MeshCat twin"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "pin>=4.0.0",                # pinocchio (mimic=True support for the coupled finger)
+    "meshcat>=0.3.2",
+    "numpy>=2.0",
+    "scipy>=1.16",
+    "feetech-servo-sdk>=1.0.0",  # provides `scservo_sdk`
+]
+
+[tool.uv]
+package = false

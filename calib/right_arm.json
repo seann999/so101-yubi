@@ -1,0 +1,56 @@
+{
+    "right_joint1": {
+        "id": 1,
+        "drive_mode": 0,
+        "homing_offset": -1382,
+        "range_min": 673,
+        "range_max": 3439
+    },
+    "right_joint2": {
+        "id": 2,
+        "drive_mode": 0,
+        "homing_offset": -386,
+        "range_min": 1040,
+        "range_max": 3186
+    },
+    "right_joint3": {
+        "id": 3,
+        "drive_mode": 0,
+        "homing_offset": 1535,
+        "range_min": 1058,
+        "range_max": 3044
+    },
+    "right_joint4": {
+        "id": 4,
+        "drive_mode": 0,
+        "homing_offset": 1879,
+        "range_min": 0,
+        "range_max": 4095
+    },
+    "right_joint5": {
+        "id": 5,
+        "drive_mode": 1,
+        "homing_offset": 1739,
+        "range_min": 868,
+        "range_max": 3229
+    },
+    "right_joint6": {
+        "id": 6,
+        "drive_mode": 0,
+        "homing_offset": 21,
+        "range_min": 0,
+        "range_max": 4095,
+        "center": 2048,
+        "full_turn": true,
+        "_note": "Re-centred 2026-11-25: EEPROM offset 2013 -> 21 and limits 0..4095, so camera-up reads 2048 = q 0. Measured by hand: clockwise hard stop at -80 deg (tick ~1140), counter-clockwise cable taut at about +194 deg (past the 0/4095 seam). soft_min/soft_max keep commands inside that.",
+        "soft_min": -1.2217,
+        "soft_max": 2.618
+    },
+    "right_joint7": {
+        "id": 7,
+        "drive_mode": 0,
+        "homing_offset": 0,
+        "range_min": 2596,
+        "range_max": 3102
+    }
+}
