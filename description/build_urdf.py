@@ -31,10 +31,11 @@ Frames added (fixed): right_yubi_gripper (gripper body), right_gripper_tip (TCP,
 sim's `gripperframe` site), right_yubi_camera (MuJoCo convention: looks along -z, y up),
 right_yubi_camera_optical (ROS optical: z forward, x right, y down).
 
-Usage:
+Usage (inputs default to the copies in description/sources/, see its README):
+    python description/build_urdf.py --side left
     python description/build_urdf.py --side left \
         --so107 ../alohamini_interface/Lerobot-SO100-Arm/hardware/SO107_urdf_description \
-        --yubi  ~/workspace/yubi-lite-sp/sim/so101_yubi
+        --yubi  ~/workspace/yubi-lite-sp/sim/so101_yubi       # or from the upstream checkouts
 """
 import argparse
 import json
@@ -164,8 +165,10 @@ def fixed_joint(robot, name, parent, child, xyz, rpy):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--so107", required=True, help="SO107_urdf_description dir (has urdf/ and meshes/)")
-    ap.add_argument("--yubi", required=True, help="yubi-lite-sp sim/so101_yubi dir (so101_yubi.xml + assets/)")
+    ap.add_argument("--so107", default=str(HERE / "sources" / "SO107_urdf_description"),
+                    help="SO107_urdf_description dir (has urdf/ and meshes/); default: the copy in sources/")
+    ap.add_argument("--yubi", default=str(HERE / "sources" / "so101_yubi"),
+                    help="yubi-lite-sp sim/so101_yubi dir (so101_yubi.xml + assets/); default: the copy in sources/")
     ap.add_argument("--side", required=True, choices=("left", "right"))
     ap.add_argument("--out", default=None, help="default urdf/so107_yubi_<side>.urdf")
     ap.add_argument("--no-flips", action="store_true", help="use the SO107 CAD's bracket orientations (ignore flipped_links)")
