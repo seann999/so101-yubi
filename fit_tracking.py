@@ -14,11 +14,12 @@ ik_motion.py then sends plan(t + lag) + bias + fric * tanh(v / v0), so meas ~= p
 The fit only uses the streamed routines (not the slow staged moves to/from home), and is
 only valid near the poses it saw (around home): bias in particular depends on the pose.
 
-    uv run python fit_tracking.py                      # latest recorded ik_motion run
-    uv run python fit_tracking.py runs/20261126-...    # a given run
-    uv run python fit_tracking.py ik_motion_log.csv    # the old single-CSV log format
-    uv run python fit_tracking.py ik_motion_log.csv runs/*_ik_motion   # pool several runs
-    uv run python fit_tracking.py RUN --out calib/tracking.json --dry-run
+    uv run python fit_tracking.py --arm left                      # latest recorded ik_motion run on that arm
+    uv run python fit_tracking.py --arm left runs/20261126-...    # a given run
+    uv run python fit_tracking.py --arm left ik_motion_log.csv    # the old single-CSV log format (left arm)
+    uv run python fit_tracking.py --arm left ik_motion_log.csv runs/*_ik_motion*   # pool several runs
+    uv run python fit_tracking.py --arm left RUN --out calib/left/tracking.json --dry-run
+Runs recorded on the other arm are refused.
 """
 import argparse
 import csv
@@ -32,17 +33,18 @@ import numpy as np
 import so107_yubi as sy
 import runlog
 
-ARM = ["right_joint1", "right_joint2", "right_joint3", "right_joint4", "right_joint5", "right_joint6", "right_joint7"]
 K = sy.TICKS_PER_TURN / (2 * math.pi)
 SKIP = {"start", "to_home", "to_start"}
 V0 = 0.05
 
 
-def load_segments(path):
+def load_segments(path, cfg):
     """{segment: {"t", "plan_j", "cmd_j", "meas_j" arrays}}, comp used by that run."""
     p = Path(path)
     if p.is_dir():
         meta, _, cols = runlog.load(p)
+        if meta["arm"] != cfg.side:
+            raise SystemExit(f"{p} was recorded on the {meta['arm']} arm, not the {cfg.side} arm")
         comp = meta.get("comp") or {}
         seg_of = np.array(cols["segment"])
         out = {}
@@ -52,10 +54,11 @@ def load_segments(path):
             m = seg_of == s
             out[s] = {k: v[m] for k, v in cols.items() if k != "segment"}
         return out, comp
-    # legacy: segment,t,goal_<short>...,meas_<short>...
+    # legacy: segment,t,goal_<short>...,meas_<short>... (only ever recorded on the left arm)
+    if cfg.side != "left":
+        raise SystemExit(f"{p} is a legacy CSV log from the left arm")
     rows = list(csv.reader(open(p)))
     head, body = rows[0], rows[1:]
-    full = {v: k for k, v in sy.SHORT_NAMES.items()}
     out = {}
     for r in body:
         out.setdefault(r[0], []).append([float(x) for x in r[1:]])
@@ -65,7 +68,7 @@ def load_segments(path):
         d = {"t": a[:, 0]}
         for i, h in enumerate(head[2:], start=1):
             kind, short = h.split("_", 1)
-            j = full[short]
+            j = cfg.by_short(short)
             if kind == "goal":
                 d[f"plan_{j}"] = a[:, i]
                 d[f"cmd_{j}"] = a[:, i]
@@ -112,15 +115,18 @@ def fit_joint(segs, j):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("runs", nargs="*", help="run directories and/or legacy CSVs, pooled (default: latest ik_motion run)")
-    ap.add_argument("--out", default=str(sy.HERE / "calib" / "tracking.json"))
+    sy.add_arm_arg(ap)
+    ap.add_argument("--out", default=None, help="default calib/<arm>/tracking.json")
     ap.add_argument("--dry-run", action="store_true", help="print the fit, don't write it")
     args = ap.parse_args()
-    runs = args.runs or [runlog.latest("ik_motion")]
+    cfg = sy.arm_config(args.arm)
+    args.out = args.out or str(cfg.tracking)
+    runs = args.runs or [runlog.latest("ik_motion", cfg.side)]
     if runs[0] is None:
-        raise SystemExit("no recorded runs in runs/; pass a run directory or CSV")
+        raise SystemExit(f"no recorded ik_motion runs on the {cfg.side} arm in runs/; pass a run directory or CSV")
     segs, comp = {}, {}
     for run in runs:
-        sg, cp = load_segments(run)
+        sg, cp = load_segments(run, cfg)
         for k, d in sg.items():
             d["_comp"] = cp
             segs[f"{Path(run).name}:{k}"] = d
@@ -132,21 +138,21 @@ def main():
                     "valid near the poses it was fitted on (around home).",
            "_source": str(run), "_fitted": datetime.now().isoformat(timespec="seconds")}
     print(f"  {'joint':7s} {'lag ms':>6s} {'bias':>6s} {'fric':>5s}   rms err vs plan this run -> predicted with this fit")
-    for j in ARM:
+    for j in cfg.joints:
         moved = max(np.ptp(d[f"plan_{j}"]) for d in segs.values()) * K
         if moved < 20:   # joint (e.g. gripper during shapes) never moved: nothing to fit, keep the old one
             if j in comp:
                 out[j] = comp[j]
-            print(f"  {sy.SHORT_NAMES[j]:7s} did not move in this run; " + ("kept previous fit" if j in comp else "skipped"))
+            print(f"  {sy.short(j):7s} did not move in this run; " + ("kept previous fit" if j in comp else "skipped"))
             continue
         f = fit_joint(segs, j)
         out[j] = {k: round(v, 3) for k, v in f.items()}
-        print(f"  {sy.SHORT_NAMES[j]:7s} {f['lag'] * 1000:6.0f} {f['bias']:+6.1f} {f['fric']:5.1f}   "
+        print(f"  {sy.short(j):7s} {f['lag'] * 1000:6.0f} {f['bias']:+6.1f} {f['fric']:5.1f}   "
               f"{f['rms_this_run']:5.1f} -> {f['rms_after']:4.1f} ticks")
     if args.dry_run:
         return
     json.dump(out, open(args.out, "w"), indent=2)
-    print(f"-> {args.out}  (ik_motion.py uses it by default; --no-comp to compare)")
+    print(f"-> {args.out}  (ik_motion.py --arm {cfg.side} uses it by default; --no-comp to compare)")
 
 
 if __name__ == "__main__":

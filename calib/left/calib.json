@@ -1,40 +1,40 @@
 {
-    "right_joint1": {
+    "left_joint1": {
         "id": 1,
         "drive_mode": 0,
         "homing_offset": -1382,
         "range_min": 673,
         "range_max": 3439
     },
-    "right_joint2": {
+    "left_joint2": {
         "id": 2,
         "drive_mode": 0,
         "homing_offset": -386,
         "range_min": 1040,
         "range_max": 3186
     },
-    "right_joint3": {
+    "left_joint3": {
         "id": 3,
         "drive_mode": 0,
         "homing_offset": 1535,
         "range_min": 1058,
         "range_max": 3044
     },
-    "right_joint4": {
+    "left_joint4": {
         "id": 4,
         "drive_mode": 0,
         "homing_offset": 1879,
         "range_min": 0,
         "range_max": 4095
     },
-    "right_joint5": {
+    "left_joint5": {
         "id": 5,
         "drive_mode": 1,
         "homing_offset": 1739,
         "range_min": 868,
         "range_max": 3229
     },
-    "right_joint6": {
+    "left_joint6": {
         "id": 6,
         "drive_mode": 0,
         "homing_offset": 21,
@@ -46,7 +46,7 @@
         "soft_min": -1.2217,
         "soft_max": 2.618
     },
-    "right_joint7": {
+    "left_joint7": {
         "id": 7,
         "drive_mode": 0,
         "homing_offset": 0,

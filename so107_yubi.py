@@ -1,38 +1,165 @@
 """
-so107_yubi.py — shared bits for the SO107 right arm with the YUBI Lite SP gripper.
+so107_yubi.py — shared bits for the SO107 + YUBI Lite SP arms (bimanual: left and right).
 
+  - per-arm config (ArmConfig, from arms.json): port, expected servo models, and the arm's
+    URDF / calibration / home / tracking files; every hardware script takes --arm left|right
   - URDF / model loading (Pinocchio, with the inner finger as a mimic joint so nq = 7)
-  - calibration JSON loading (accepts both right_jointN and legacy S1..S7 keys)
+  - calibration JSON loading (accepts both <side>_jointN and legacy S1..S7 keys)
   - tick <-> rad mapping (same linear range mapping as alohamini's so100_system)
   - a small MeshCat viewer
 
 Servo IDs: 1 shoulder pan, 2 shoulder lift, 3 elbow, 4 forearm roll, 5 wrist flex,
-6 wrist roll, 7 gripper (YUBI outer finger, on the gripper STS3215 horn).
+6 wrist roll, 7 gripper (YUBI outer finger, on the gripper motor horn).
+Joint names carry the side: left_joint1..7, right_joint1..7.
 """
 import json
+import re
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
 DESCRIPTION_DIR = HERE / "description"
-URDF_PATH = DESCRIPTION_DIR / "urdf" / "so107_yubi_right.urdf"
-DEFAULT_PORT = "/dev/tty.usbmodem58FD0163331"
-DEFAULT_CALIB = HERE / "calib" / "right_arm.json"
+ARMS_FILE = HERE / "arms.json"
+SIDES = ("left", "right")
+
+SHORT = {1: "pan", 2: "lift", 3: "elbow", 4: "f_roll", 5: "w_flex", 6: "w_roll", 7: "grip"}
+_JOINT_RE = re.compile(r"^(left|right)_joint(\d+)$")
+
+
+def joint_num(name):
+    """'left_joint3' -> 3 (None for anything else, e.g. the mimic finger)."""
+    m = _JOINT_RE.match(name)
+    return int(m.group(2)) if m else None
+
+
+def short(name):
+    """'left_joint3' -> 'elbow'; other names come back unchanged."""
+    return SHORT.get(joint_num(name), name)
+
+
+@dataclass(frozen=True)
+class ArmConfig:
+    side: str
+    serial: str           # USB serial number of the arm's adapter board (same on macOS and Linux)
+    models: dict          # {servo id: model number}
+    build: dict | None    # as-built options for description/build_urdf.py
+
+    @property
+    def port(self):
+        """Serial port of this arm, found by its adapter's USB serial number (resolved when
+        first asked, so offline tools work without the arm plugged in)."""
+        return find_port(self.serial, self.side)
+
+    @property
+    def prefix(self):
+        return f"{self.side}_"
+
+    def joint(self, i):
+        return f"{self.side}_joint{i}"
+
+    @property
+    def joints(self):
+        return [self.joint(i) for i in range(1, 8)]
+
+    @property
+    def arm_joints(self):
+        """The six arm joints (pan .. wrist roll), without the gripper."""
+        return self.joints[:6]
+
+    @property
+    def grip(self):
+        return self.joint(7)
+
+    @property
+    def tip(self):
+        return f"{self.side}_gripper_tip"
+
+    def by_short(self, s):
+        """'elbow' -> 'left_joint3' (full names pass through)."""
+        return next((self.joint(i) for i, v in SHORT.items() if v == s), s)
+
+    @property
+    def urdf(self):
+        return DESCRIPTION_DIR / "urdf" / f"so107_yubi_{self.side}.urdf"
+
+    @property
+    def calib_dir(self):
+        return HERE / "calib" / self.side
+
+    @property
+    def calib(self):
+        return self.calib_dir / "calib.json"
+
+    @property
+    def home(self):
+        return self.calib_dir / "home.json"
+
+    @property
+    def tracking(self):
+        return self.calib_dir / "tracking.json"
+
+    @property
+    def gains_log(self):
+        return self.calib_dir / "gains_log.jsonl"
+
+
+def find_port(serial, label=""):
+    """Device path of the USB serial adapter with this serial number
+    (macOS: /dev/tty.usbmodem<serial>N, Linux: /dev/ttyACMn)."""
+    from serial.tools import list_ports
+    hits = [p.device for p in list_ports.comports() if p.serial_number == serial]
+    if not hits:
+        seen = [f"{p.device} (serial {p.serial_number})" for p in list_ports.comports() if p.serial_number]
+        raise SystemExit(f"{label} arm (adapter serial {serial}) is not plugged in. USB serial ports seen: "
+                         + (", ".join(seen) or "none") + ". Or pass --port.")
+    # macOS lists both cu.* and tty.*; prefer tty.* (what this repo always used)
+    hits.sort(key=lambda d: (not d.startswith("/dev/tty"), d))
+    return hits[0].replace("/dev/cu.", "/dev/tty.")
+
+
+def arm_config(side):
+    if side not in SIDES:
+        raise SystemExit(f"--arm must be one of {SIDES}, not {side!r}")
+    c = json.load(open(ARMS_FILE))[side]
+    return ArmConfig(side, c["serial"], {int(k): int(v) for k, v in c.get("models", {}).items()}, c.get("build"))
+
+
+def add_arm_arg(ap):
+    """--arm left|right (required: with two arms on the desk, never guess which one)."""
+    ap.add_argument("--arm", required=True, choices=SIDES, help="which arm (arms.json: port, files)")
+
+
+def check_models(cfg, ping, port=None):
+    """Refuse if a servo answers with a model other than cfg expects (wrong arm on this port?).
+    ping(sid) -> model number or None if it does not answer. Returns {sid: model} of those that answered."""
+    seen, bad = {}, []
+    for sid, want in sorted(cfg.models.items()):
+        got = ping(sid)
+        if got is None:
+            continue
+        seen[sid] = got
+        if got != want:
+            bad.append(f"ID {sid} is model {got}, {cfg.side} arm expects {want}")
+    if bad:
+        raise SystemExit(f"{port or cfg.port} does not look like the {cfg.side} arm: " + "; ".join(bad)
+                         + ". Wrong cable or wrong --arm? (arms.json)")
+    return seen
+
 
 ADDR_TORQUE_ENABLE = 40
 ADDR_PRESENT_POSITION = 56
 
-SHORT_NAMES = {
-    "right_joint1": "pan", "right_joint2": "lift", "right_joint3": "elbow",
-    "right_joint4": "f_roll", "right_joint5": "w_flex", "right_joint6": "w_roll",
-    "right_joint7": "grip",
-}
+def _need(path, what, how):
+    if not Path(path).exists():
+        raise SystemExit(f"{path} not found: no {what} for this arm yet ({how})")
 
 
-def urdf_joints(urdf_path=URDF_PATH, side_prefix="right_"):
+def urdf_joints(urdf_path, side_prefix=None):
     """Actuated (revolute, non-mimic) joints in URDF order: [(name, lower, upper)]."""
+    _need(urdf_path, "URDF", "build it with description/build_urdf.py --side ...")
     out = []
     for j in ET.parse(urdf_path).getroot().findall("joint"):
         if j.get("type") != "revolute" or j.find("mimic") is not None:
@@ -45,8 +172,9 @@ def urdf_joints(urdf_path=URDF_PATH, side_prefix="right_"):
     return out
 
 
-def load_calib(path=DEFAULT_CALIB, side_prefix="right_"):
-    """{urdf_joint_name: {id, drive_mode, range_min, range_max, ...}}; S1..S7 -> right_joint1..7."""
+def load_calib(path, side_prefix):
+    """{urdf_joint_name: {id, drive_mode, range_min, range_max, ...}}; S1..S7 -> <side>_joint1..7."""
+    _need(path, "calibration", "make it with calibrate_viz.py --arm ...")
     raw = json.load(open(path))
     out = {}
     for k, v in raw.items():
@@ -103,8 +231,9 @@ def rad_to_ticks(q, c, lower, upper):
     return int(round(raw))
 
 
-def load_model(urdf_path=URDF_PATH):
+def load_model(urdf_path):
     import pinocchio as pin
+    _need(urdf_path, "URDF", "build it with description/build_urdf.py --side ...")
     model = pin.buildModelFromUrdf(str(urdf_path), mimic=True)
     pkg = [str(Path(urdf_path).resolve().parent.parent)]
     visual = pin.buildGeomFromUrdf(model, str(urdf_path), pin.GeometryType.VISUAL, package_dirs=pkg)
@@ -121,7 +250,7 @@ def q_index(model):
 class Viewer:
     """MeshCat twin. viewer.display(q) with q in the model's configuration space."""
 
-    def __init__(self, urdf_path=URDF_PATH, open_browser=True):
+    def __init__(self, urdf_path, open_browser=True):
         import pinocchio as pin
         from pinocchio.visualize import MeshcatVisualizer
 

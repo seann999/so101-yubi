@@ -13,8 +13,8 @@ calibration soft limits, and torque off at the end.
 
 Goes + first, back to the start, then -, then back to the start.
 
-    uv run python probe_limits.py --id 6                  # wrist roll, both directions
-    uv run python probe_limits.py --id 6 --max-travel 1000 --torque 120
+    uv run python probe_limits.py --arm left --id 6                  # wrist roll, both directions
+    uv run python probe_limits.py --arm left --id 6 --max-travel 1000 --torque 120
 """
 import argparse
 import math
@@ -26,7 +26,8 @@ from calibrate_gripper import Motor, creep, ADDR_GOAL_POSITION, ADDR_MIN_ANGLE, 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", default=sy.DEFAULT_PORT)
+    sy.add_arm_arg(ap)
+    ap.add_argument("--port", default=None, help="default: the arm's port in arms.json")
     ap.add_argument("--id", type=int, required=True)
     ap.add_argument("--torque", type=int, default=150, help="Torque_Limit 0-1000 (RAM)")
     ap.add_argument("--current-cut", type=float, default=500.0, help="mA")
@@ -36,14 +37,16 @@ def main():
     ap.add_argument("--lag-stall", type=int, default=40, help="ticks behind goal that count as stalled")
     args = ap.parse_args()
 
-    m = Motor(args.port, args.id)
+    cfg = sy.arm_config(args.arm)
+    m = Motor(cfg, args.id, port=args.port)
     lo, hi = m.r2(ADDR_MIN_ANGLE), m.r2(ADDR_MAX_ANGLE)
     margin = 60  # stay off the 0/4095 seam
     lo, hi = max(lo, margin), min(hi, 4095 - margin)
-    calib = {int(c["id"]): (n, c) for n, c in sy.load_calib().items()}
+    calib = ({int(c["id"]): (n, c) for n, c in sy.load_calib(cfg.calib, cfg.prefix).items()}
+             if cfg.calib.exists() else {})   # uncalibrated arm: no soft limits to apply
     if args.id in calib and not args.ignore_soft:
         n, c = calib[args.id]
-        lim = {j: (a, b) for j, a, b in sy.urdf_joints()}[n]
+        lim = {j: (a, b) for j, a, b in sy.urdf_joints(cfg.urdf)}[n]
         if "soft_min" in c or "soft_max" in c:
             slo, shi = sy.soft_limits(c, *lim)
             tl, th = sorted((sy.rad_to_ticks(slo, c, *lim), sy.rad_to_ticks(shi, c, *lim)))

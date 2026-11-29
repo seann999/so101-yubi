@@ -1,0 +1,13 @@
+{
+  "_note": "The two SO107 + YUBI arms of the bimanual setup, seen from behind (the way they point): left and right. `serial` is the USB serial number of the arm's adapter board: the port is looked up by it, so the same file works on macOS (/dev/tty.usbmodem<serial>1) and Linux (/dev/ttyACMn); any script's --port overrides it. `models`: servo ID -> Feetech model number (from ping); scripts that drive or write a motor refuse when a responding ID has a different model, which catches a swapped cable (the right arm's shoulder lift is an STS3250, 2825; everything else is an STS3215, 777). `build`: as-built options for description/build_urdf.py (null until the arm is measured).",
+  "left": {
+    "serial": "58FD016333",
+    "models": {"1": 777, "2": 777, "3": 777, "4": 777, "5": 777, "6": 777, "7": 777},
+    "build": {"flipped_links": {"link3": -0.018, "link4": 0.018}, "mount_deg": 90.0}
+  },
+  "right": {
+    "serial": "58CD177237",
+    "models": {"1": 777, "2": 2825},
+    "build": null
+  }
+}

@@ -1,7 +1,7 @@
 """
 ik.py — inverse kinematics and clearance checks for the SO107 + YUBI arm (Pinocchio).
 
-  IK      damped least squares on a frame (default right_gripper_tip): full 6D pose over
+  IK      damped least squares on a frame (the arm's <side>_gripper_tip): full 6D pose over
           the six arm joints (pan .. wrist roll; the gripper is left as it is), joint limits
           enforced every step, a small null-space pull toward a rest posture, warm-started
           from the previous solution so paths come out continuous.
@@ -16,13 +16,10 @@ import pinocchio as pin
 
 import so107_yubi as sy
 
-TIP = "right_gripper_tip"
-ARM_JOINTS = ["right_joint1", "right_joint2", "right_joint3", "right_joint4", "right_joint5", "right_joint6"]
-
-
 class IK:
-    def __init__(self, model, lim, frame=TIP, joints=ARM_JOINTS, rot_weight=0.3, damping=0.02, posture_gain=0.05):
-        """lim: {joint: (lo, hi)} rad (URDF limits narrowed by calibration soft limits)."""
+    def __init__(self, model, lim, frame, joints, rot_weight=0.3, damping=0.02, posture_gain=0.05):
+        """frame: e.g. cfg.tip; joints: e.g. cfg.arm_joints.
+        lim: {joint: (lo, hi)} rad (URDF limits narrowed by calibration soft limits)."""
         self.model, self.data = model, model.createData()
         self.fid = model.getFrameId(frame)
         jids = [model.getJointId(n) for n in joints]

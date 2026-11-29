@@ -3,7 +3,7 @@
 ik_motion.py — structured end-effector motion (IK) and a dance, for the SO107 + YUBI arm.
 
 Routines (pick with --routine, comma-separated, in order; default "shapes,dance"):
-  shapes   the gripper tip (right_gripper_tip) traces shapes around the home tip position
+  shapes   the gripper tip (<arm>_gripper_tip) traces shapes around the home tip position
            with the gripper orientation held fixed, solved with IK:
              square  8 cm, upright, facing forward (stops at each corner)
              circle  5 cm radius, horizontal, twice round
@@ -24,20 +24,20 @@ Everything is planned up front and checked before anything moves:
   - table clearance (lowest point of the moving links >= --min-z) and the gap between the
     wrist/gripper and the base/shoulder/upper arm (>= --min-gap).
 
-    uv run python ik_motion.py --sim                    # no hardware at all: plan + check + animate in MeshCat
-    uv run python ik_motion.py --sim --routine dance --bpm 70
-    uv run python ik_motion.py --check                  # plan + check only, print the report
-    uv run python ik_motion.py                          # real run (asks before enabling torque)
-    uv run python ik_motion.py --routine circle,pivot --scale 0.5
+    uv run python ik_motion.py --arm left --sim         # no hardware at all: plan + check + animate in MeshCat
+    uv run python ik_motion.py --arm left --sim --routine dance --bpm 70
+    uv run python ik_motion.py --arm left --check       # plan + check only, print the report
+    uv run python ik_motion.py --arm left               # real run (asks before enabling torque)
+    uv run python ik_motion.py --arm left --routine circle,pivot --scale 0.5
 
 Real runs use demo_motion.py's Arm: staged move start -> home, the routine streamed at
 --rate Hz (time-indexed, so the tempo holds), back to home, staged back to start, then a
 soft torque release. Same runaway watchdog; Ctrl-C holds and then releases gently.
-Every real run is recorded to runs/<time>_ik_motion/ (see runlog.py: meta.json, events.jsonl,
+Every real run is recorded to runs/<time>_ik_motion_<arm>/ (see runlog.py: meta.json, events.jsonl,
 samples.csv with plan / command / measured per joint), and the report gives the tracking
 error vs the plan per segment, in joint ticks and as tip error in mm.
 
-Tracking compensation (calib/tracking.json, made by fit_tracking.py from a recorded run):
+Tracking compensation (calib/<arm>/tracking.json, made by fit_tracking.py from a recorded run):
 each joint is commanded `lag` seconds ahead of the plan (the motors run ~100 ms behind),
 plus a constant `bias` (gravity sag) and a `fric` step in the direction of motion (stiction
 at reversals), in ticks. The watchdog then compares against the plan itself; without
@@ -54,9 +54,8 @@ import pinocchio as pin
 import so107_yubi as sy
 import ik as ikm
 import runlog
-from demo_motion import Arm, RunawayError, staged, run as run_waypoints, GRIP, K
+from demo_motion import Arm, RunawayError, staged, stage_groups, run as run_waypoints, is_grip, K
 
-ARM = ikm.ARM_JOINTS
 SHAPES = ["square", "circle", "eight", "heart", "depth", "pivot"]
 X, Y, Z = np.eye(3)
 FWD = -Y   # the arm points along -y at home
@@ -185,7 +184,7 @@ def dance(q_home, idx, bpm, dt, amp=1.0):
     """Returns (q array [n, nq], beat period, list of (t_start, name)) for the choreography."""
     T = 60.0 / bpm
     w = 2 * math.pi / T
-    j = {sy.SHORT_NAMES[n]: idx[n] for n in idx if n in sy.SHORT_NAMES}
+    j = {sy.short(n): idx[n] for n in idx if sy.joint_num(n)}
     A = amp
 
     def pulse(t, period, width=0.5):
@@ -251,15 +250,15 @@ def check_traj(name, qs, dt, solver, clear, lim_q, max_vel, grip_vel, clamp_fn=N
         lo, hi = lim_q[n]
         a, b = qs[:, idx[n]].min(), qs[:, idx[n]].max()
         if a < lo - 1e-3 or b > hi + 1e-3:
-            probs.append(f"{sy.SHORT_NAMES[n]} leaves its limits ({a:+.2f}..{b:+.2f} vs {lo:+.2f}..{hi:+.2f} rad)")
-        cap, flag = (grip_vel, "--grip-max-vel") if n == GRIP else (max_vel, "the speed cap")
+            probs.append(f"{sy.short(n)} leaves its limits ({a:+.2f}..{b:+.2f} vs {lo:+.2f}..{hi:+.2f} rad)")
+        cap, flag = (grip_vel, "--grip-max-vel") if is_grip(n) else (max_vel, "the speed cap")
         if peak[n] > cap * 1.02:
-            probs.append(f"{sy.SHORT_NAMES[n]} peak speed {peak[n]:.2f} rad/s > {flag} {cap}")
+            probs.append(f"{sy.short(n)} peak speed {peak[n]:.2f} rad/s > {flag} {cap}")
     if clamp_fn:
         for n in names:
             d = max(abs(clamp_fn(n, v) - v) for v in qs[:: max(1, len(qs) // 200), idx[n]])
             if d > 0.02:
-                probs.append(f"{sy.SHORT_NAMES[n]} hits the motor's EEPROM limit (off by {math.degrees(d):.0f} deg)")
+                probs.append(f"{sy.short(n)} hits the motor's EEPROM limit (off by {math.degrees(d):.0f} deg)")
     step = max(1, int(every / dt))
     zs, gaps = zip(*(clear.check(q) for q in qs[::step]))
     rep = {"name": name, "dur": (len(qs) - 1) * dt, "zmin": min(zs), "gap": min(gaps), "peak": peak, "acc": peak_acc}
@@ -281,9 +280,10 @@ def draw_path(viewer, key, pts, color=0xff6600):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--port", default=sy.DEFAULT_PORT)
-    ap.add_argument("--calib", default=str(sy.DEFAULT_CALIB))
-    ap.add_argument("--home", default=str(sy.HERE / "calib" / "home.json"))
+    sy.add_arm_arg(ap)
+    ap.add_argument("--port", default=None, help="default: the arm's port in arms.json")
+    ap.add_argument("--calib", default=None, help="default: calib/<arm>/calib.json")
+    ap.add_argument("--home", default=None, help="default: calib/<arm>/home.json")
     ap.add_argument("--routine", default="shapes,dance", help="shapes, dance, or shape names: " + ",".join(SHAPES))
     ap.add_argument("--sim", action="store_true", help="no hardware: plan, check and animate in MeshCat")
     ap.add_argument("--check", action="store_true", help="no hardware: plan and print the checks only")
@@ -303,18 +303,23 @@ def main():
     ap.add_argument("--goal-speed", type=int, default=0, help="arm motor speed cap ticks/s (0 = 1.3 x the plan's fastest arm joint)")
     ap.add_argument("--acc", type=int, default=0, help="motor acceleration, x100 ticks/s^2 (0 = 1.5 x the plan's peak, max 254)")
     ap.add_argument("--rate", type=float, default=100.0, help="control rate, Hz (sync read/write: ~2 ms per cycle)")
-    ap.add_argument("--comp", default=str(sy.HERE / "calib" / "tracking.json"),
-                    help="tracking compensation from fit_tracking.py (lead, bias, friction per joint)")
+    ap.add_argument("--comp", default=None,
+                    help="default calib/<arm>/tracking.json: tracking compensation from fit_tracking.py (lead, bias, friction per joint)")
     ap.add_argument("--no-comp", action="store_true", help="send the plan as is")
     ap.add_argument("--yes", action="store_true")
     args = ap.parse_args()
     dt = 1.0 / args.rate
 
-    joints = sy.urdf_joints()
-    calib = sy.load_calib(args.calib)
+    cfg = sy.arm_config(args.arm)
+    args.calib = args.calib or str(cfg.calib)
+    args.home = args.home or str(cfg.home)
+    args.comp = args.comp or str(cfg.tracking)
+    ARM, GRIP = cfg.arm_joints, cfg.grip
+    joints = sy.urdf_joints(cfg.urdf)
+    calib = sy.load_calib(args.calib, cfg.prefix)
     lim = {n: sy.soft_limits(calib[n], lo, hi) for n, lo, hi in joints if n in calib}
-    model, _, collision = sy.load_model()
-    solver = ikm.IK(model, lim)
+    model, _, collision = sy.load_model(cfg.urdf)
+    solver = ikm.IK(model, lim, cfg.tip, cfg.arm_joints)
     clear = ikm.Clearance(model, collision)
     idx = sy.q_index(model)
     home = {k: float(v) for k, v in json.load(open(args.home)).items() if not k.startswith("_")}
@@ -322,8 +327,9 @@ def main():
 
     arm = None
     if not (args.sim or args.check):
-        arm = Arm(args.port, calib, joints)
-        missing = [sy.SHORT_NAMES[n] for n in ARM + [GRIP] if n not in arm.names]
+        arm = Arm(cfg, calib, joints, port=args.port)
+        print(f"{cfg.side} arm on {args.port or cfg.port}")
+        missing = [sy.short(n) for n in ARM + [GRIP] if n not in arm.names]
         if missing:
             raise SystemExit(f"not found on the bus: {missing}")
 
@@ -332,7 +338,7 @@ def main():
     for r in [s.strip() for s in args.routine.split(",") if s.strip()]:
         routines += SHAPES if r == "shapes" else [r]
     segs, problems = [], []
-    print(f"Planning {routines} (tip = {ikm.TIP}, home tip at "
+    print(f"Planning {routines} for the {cfg.side} arm (tip = {cfg.tip}, home tip at "
           f"{np.round(solver.fk(q_home).translation * 100, 1)} cm)")
     for r in routines:
         t = time.time()
@@ -360,7 +366,7 @@ def main():
         fast = max(arm_peak, key=arm_peak.get)
         ikinfo = f"  IK err {rep['ik_p']:.2f} mm / {rep['ik_r']:.2f} deg" if "ik_p" in rep else ""
         print(f"  {r:7s} {rep['dur']:5.1f} s  low {rep['zmin'] * 100:4.1f} cm  gap {rep['gap'] * 100:4.1f} cm  "
-              f"fastest {sy.SHORT_NAMES[fast]} {rep['peak'][fast]:.2f} rad/s{ikinfo}  ({time.time() - t:.1f} s to plan)")
+              f"fastest {sy.short(fast)} {rep['peak'][fast]:.2f} rad/s{ikinfo}  ({time.time() - t:.1f} s to plan)")
         for p in pr:
             print(f"     !! {p}")
         problems += [f"{r}: {p}" for p in pr]
@@ -374,7 +380,7 @@ def main():
     if args.check:
         return
 
-    viewer = None if args.no_viz else sy.Viewer()
+    viewer = None if args.no_viz else sy.Viewer(cfg.urdf)
     if viewer:
         for s in segs:
             draw_path(viewer, s["name"], s["path"], 0xff00aa if s["name"] == "dance" else 0xff6600)
@@ -425,11 +431,11 @@ def main():
     for n in arm.soft:
         lo, hi = arm.lim[n]
         if not (lo - 0.02 <= q_start[n] <= hi + 0.02):
-            print(f"{sy.SHORT_NAMES[n]} starts outside its safe range ({math.degrees(q_start[n]):+.0f} deg): "
+            print(f"{sy.short(n)} starts outside its safe range ({math.degrees(q_start[n]):+.0f} deg): "
                   f"turn it back by hand first.")
             arm.close()
             return
-    pulled = [sy.SHORT_NAMES[n] for n in names if not (arm.eeprom[n][0] <= t_start[n] <= arm.eeprom[n][1])]
+    pulled = [sy.short(n) for n in names if not (arm.eeprom[n][0] <= t_start[n] <= arm.eeprom[n][1])]
     v_arm = max(max(v for n, v in s["rep"]["peak"].items() if n != GRIP) for s in segs)
     v_arm = max(v_arm, args.speed)
     v_grip = max(s["rep"]["peak"][GRIP] for s in segs)
@@ -440,15 +446,15 @@ def main():
     acc = args.acc or min(254, max(20, int(math.ceil(1.5 * a_peak * K / 100))))
     grip_acc = args.acc or min(254, max(20, int(math.ceil(1.5 * a_grip * K / 100))))
 
-    comp = {} if args.no_comp else load_comp(args.comp)
+    comp = {} if args.no_comp else load_comp(args.comp, ARM + [GRIP])
     if comp:
         print(f"\nTracking compensation ({args.comp}): " + ", ".join(
-            f"{sy.SHORT_NAMES[n]} lead {c['lag'] * 1000:.0f} ms bias {c['bias']:+.0f} fric {c['fric']:.0f}"
+            f"{sy.short(n)} lead {c['lag'] * 1000:.0f} ms bias {c['bias']:+.0f} fric {c['fric']:.0f}"
             for n, c in comp.items()))
         # the motor cap must not clip the lead commands
         goal_speed = max(goal_speed, int(1.6 * v_arm * K))
     else:
-        print("\nNo tracking compensation (run fit_tracking.py on a recorded run to make calib/tracking.json).")
+        print(f"\nNo tracking compensation (run fit_tracking.py --arm {cfg.side} on a recorded run to make {args.comp}).")
     print(f"Torque limits: arm {args.torque}/1000, gripper {args.grip_torque}/1000. Fastest planned arm joint "
           f"{v_arm:.2f} rad/s -> motor cap {goal_speed} ticks/s (gripper {grip_speed}), acceleration {acc} (gripper {grip_acc}).")
     if pulled:
@@ -456,7 +462,7 @@ def main():
     if not args.yes:
         input("Clear the area. Press Enter to enable torque and start (Ctrl-C to abort) ")
 
-    rl = runlog.RunLog("ik_motion", names, meta={
+    rl = runlog.RunLog("ik_motion", names, arm=cfg.side, meta={
         "args": vars(args), "calib": calib, "home": home, "comp": comp, "rate": args.rate,
         "motor_settings": {"torque": args.torque, "grip_torque": args.grip_torque, "goal_speed": goal_speed,
                            "grip_speed": grip_speed, "acc": acc, "grip_acc": grip_acc},
@@ -533,13 +539,12 @@ def main():
             time.sleep(0.4)
         q_now = {n: arm.q_of(n, t) for n, t in arm.ticks().items()}
         back, cur = [], dict(q_now)
-        from demo_motion import STAGE_ORDER
-        for group in reversed(STAGE_ORDER):
+        for group in reversed(stage_groups(q_start)):
             moved = [n for n in group if abs(q_start[n] - cur[n]) > 1e-3]
             if moved:
                 for n in moved:
                     cur[n] = arm.clamp_q(n, q_start[n])
-                back.append((f"to start: {'+'.join(sy.SHORT_NAMES[n] for n in moved)}", dict(cur)))
+                back.append((f"to start: {'+'.join(sy.short(n) for n in moved)}", dict(cur)))
         print("Back to start:")
         seg_name[0], t_wp[0] = "to_start", time.time()
         rl.event("segment", name="to_start")
@@ -593,20 +598,20 @@ def main():
             for name, st in stats.items():
                 print(f"  {name:8s} mean {st['joint_mean']:5.1f} max {st['joint_max']:5.1f}   "
                       f"mean {st['tip_mean']:5.1f} max {st['tip_max']:5.1f}")
-        print(f"Fit compensation from it:  uv run python fit_tracking.py {rl.dir}")
+        print(f"Fit compensation from it:  uv run python fit_tracking.py --arm {cfg.side} {rl.dir}")
 
 
-def load_comp(path):
+def load_comp(path, names):
     try:
         raw = json.load(open(path))
     except FileNotFoundError:
         return {}
-    return {n: c for n, c in raw.items() if not n.startswith("_") and n in ARM + [GRIP]}
+    return {n: c for n, c in raw.items() if not n.startswith("_") and n in names}
 
 
 def motor_status(arm):
     """Voltage (V), temperature (C) and position gains (P/D/I) of every motor."""
-    return {sy.SHORT_NAMES[n]: {"V": arm.r1(arm.id[n], 62) / 10.0, "C": arm.r1(arm.id[n], 63),
+    return {sy.short(n): {"V": arm.r1(arm.id[n], 62) / 10.0, "C": arm.r1(arm.id[n], 63),
                                 "P": arm.r1(arm.id[n], 21), "D": arm.r1(arm.id[n], 22), "I": arm.r1(arm.id[n], 23)}
             for n in arm.names}
 

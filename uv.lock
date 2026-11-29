@@ -625,6 +625,7 @@ dependencies = [
     { name = "meshcat" },
     { name = "numpy" },
     { name = "pin" },
+    { name = "pyserial" },
     { name = "scipy" },
 ]
 
@@ -634,6 +635,7 @@ requires-dist = [
     { name = "meshcat", specifier = ">=0.3.2" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "pin", specifier = ">=4.0.0" },
+    { name = "pyserial", specifier = ">=3.5" },
     { name = "scipy", specifier = ">=1.16" },
 ]
 

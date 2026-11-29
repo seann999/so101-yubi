@@ -2,17 +2,17 @@
 """
 demo_motion.py — gentle check motion for the SO107 + YUBI arm.
 
-Goes from where the arm is (e.g. folded at rest) to the home pose in calib/home.json,
+Goes from where the arm is (e.g. folded at rest) to the home pose in calib/<arm>/home.json,
 one joint group at a time (lift, then elbow, then the wrist and the rest, so a folded
 arm doesn't sweep through the table), wiggles each joint in turn around home (pan, lift,
 elbow, forearm roll, wrist flex, wrist roll), opens and closes the gripper, then retraces
 its way back to where it started and lets go gently.
 
-    uv run python demo_motion.py --dry-run     # plan only: shows it in MeshCat, motors untouched
-    uv run python demo_motion.py               # real motion (asks before enabling torque)
-    uv run python demo_motion.py --amp 0.2 --speed 0.4 --joints lift,elbow,grip
-    uv run python demo_motion.py --no-home     # wiggle around the start pose instead
-    uv run python demo_motion.py --save-home   # pose the arm by hand (torque off), record it as home
+    uv run python demo_motion.py --arm left --dry-run     # plan only: shows it in MeshCat, motors untouched
+    uv run python demo_motion.py --arm left               # real motion (asks before enabling torque)
+    uv run python demo_motion.py --arm left --amp 0.2 --speed 0.4 --joints lift,elbow,grip
+    uv run python demo_motion.py --arm left --no-home     # wiggle around the start pose instead
+    uv run python demo_motion.py --arm left --save-home   # pose the arm by hand (torque off), record it as home
 
 Safety
   - Every target is clamped to the URDF limits (via calibration) AND the motor's own
@@ -30,6 +30,7 @@ Safety
   - End / Ctrl-C: the arm holds, then torque is ramped down over ~2 s so it settles
     instead of dropping. Support the arm if it isn't resting on something.
   - RAM settings (Torque_Limit, Goal_Speed, Acceleration) are restored afterwards. No EEPROM writes.
+  - The servo models on the port must match the arm's entry in arms.json (wrong cable / --arm).
 """
 import argparse
 import json
@@ -45,7 +46,6 @@ ADDR_MIN_ANGLE, ADDR_MAX_ANGLE, ADDR_MODE = 9, 11, 33
 ADDR_ACC, ADDR_GOAL_POSITION, ADDR_GOAL_SPEED, ADDR_TORQUE_LIMIT = 41, 42, 46, 48
 K = sy.TICKS_PER_TURN / (2 * math.pi)  # ticks per rad
 EEPROM_MARGIN = 5
-GRIP = "right_joint7"
 WATCH_ERR = 120    # ticks (~10 deg): off by more than this AND
 WATCH_GROW = 40    # ... the error grew by this much in the last 0.3 s -> runaway
 WATCH_MAX = 400    # ticks (~35 deg): off by this much at all (after the first 1.5 s) -> runaway
@@ -53,15 +53,26 @@ WATCH_MAX = 400    # ticks (~35 deg): off by this much at all (after the first 1
 
 class RunawayError(RuntimeError):
     pass
-ALIASES = {v: k for k, v in sy.SHORT_NAMES.items()}
+
+
+def is_grip(n):
+    return sy.joint_num(n) == 7
 
 
 class Arm:
-    def __init__(self, port, calib, joints, limp=(), use_sync=True):
+    def __init__(self, cfg, calib, joints, limp=(), use_sync=True, port=None):
+        """cfg: sy.ArmConfig (port, expected servo models); port overrides cfg.port."""
+        port = port or cfg.port
+        self.cfg = cfg
         self.ph = PortHandler(port)
         if not self.ph.openPort() or not self.ph.setBaudRate(1_000_000):
             raise SystemExit(f"Could not open {port}")
         self.pk = PacketHandler(0)
+        try:
+            sy.check_models(cfg, self.ping_model, port)
+        except SystemExit:
+            self.ph.closePort()
+            raise
         self.use_sync, self.sync_fail = use_sync, 0
         self.calib = calib
         self.names = [n for n, _, _ in joints if n in calib and n not in set(limp)]
@@ -91,6 +102,10 @@ class Arm:
                 self.sync_r.addParam(self.id[n])
 
     # --- bus ---
+    def ping_model(self, sid):
+        model, res, _ = self.pk.ping(self.ph, sid)
+        return model if res == COMM_SUCCESS else None
+
     def r1(self, sid, a):
         return self._read(self.pk.read1ByteTxRx, sid, a)
 
@@ -160,7 +175,7 @@ class Arm:
         for n in self.names:
             sid = self.id[n]
             self.w1(sid, sy.ADDR_TORQUE_ENABLE, 0)
-            self.w2(sid, ADDR_TORQUE_LIMIT, grip_torque if n == GRIP else torque)
+            self.w2(sid, ADDR_TORQUE_LIMIT, grip_torque if is_grip(n) else torque)
             self.w2(sid, ADDR_GOAL_SPEED, goal_speed)
             self.w1(sid, ADDR_ACC, acc)
             elo, ehi = self.eeprom[n]
@@ -201,7 +216,7 @@ class Arm:
             if growing or too_far:
                 self.w1(self.id[n], sy.ADDR_TORQUE_ENABLE, 0)
                 self.hold()
-                raise RunawayError(f"{sy.SHORT_NAMES[n]} (ID {self.id[n]}) at tick {t}, goal {g} "
+                raise RunawayError(f"{sy.short(n)} (ID {self.id[n]}) at tick {t}, goal {g} "
                                    f"({'moving away' if growing else 'too far'}): torque on it cut")
 
     def hold(self):
@@ -231,19 +246,23 @@ def smooth(a):
     return 0.5 - 0.5 * math.cos(math.pi * min(max(a, 0.0), 1.0))
 
 
-STAGE_ORDER = [["right_joint2"], ["right_joint3"],
-               ["right_joint1", "right_joint4", "right_joint5", "right_joint6", "right_joint7"]]
+STAGE_ORDER = [[2], [3], [1, 4, 5, 6, 7]]   # joint numbers: lift, then elbow, then the rest
+
+
+def stage_groups(names):
+    """STAGE_ORDER as joint names, from the names in play (any side)."""
+    return [[n for n in names if sy.joint_num(n) in g] for g in STAGE_ORDER]
 
 
 def staged(frm, to, label):
     """Waypoints moving frm -> to one joint group at a time (STAGE_ORDER)."""
     out, cur = [], dict(frm)
-    for group in STAGE_ORDER:
+    for group in stage_groups(frm):
         moved = [n for n in group if n in to and abs(to[n] - cur[n]) > 1e-3]
         if moved:
             for n in moved:
                 cur[n] = to[n]
-            out.append((f"{label}: {'+'.join(sy.SHORT_NAMES[n] for n in moved)}", dict(cur)))
+            out.append((f"{label}: {'+'.join(sy.short(n) for n in moved)}", dict(cur)))
     return out
 
 
@@ -255,27 +274,28 @@ def build_plan(q0, clamp_q, which, amp, grip_open, grip_closed, home=None):
     if home:
         center = {n: clamp_q(n, home.get(n, start[n])) for n in start}
         plan += staged(start, center, "to home")
+    grip = next((n for n in center if is_grip(n)), None)
     for n in which:
-        if n == GRIP:
+        if is_grip(n):
             continue
         for label, d in (("+", amp), ("-", -amp), ("0", 0.0)):
             w = dict(center)
             w[n] = clamp_q(n, center[n] + d)
-            plan.append((f"{sy.SHORT_NAMES[n]} {label}", w))
-    if GRIP in which and GRIP in center:
-        for label, g in (("open", grip_open), ("close", grip_closed), ("open", grip_open), ("back", center[GRIP])):
+            plan.append((f"{sy.short(n)} {label}", w))
+    if grip in which:
+        for label, g in (("open", grip_open), ("close", grip_closed), ("open", grip_open), ("back", center[grip])):
             w = dict(center)
-            w[GRIP] = clamp_q(GRIP, g)
+            w[grip] = clamp_q(grip, g)
             plan.append((f"grip {label}", w))
     if home:
         # retrace: reverse stage order back to the start pose
         back, cur = [], dict(center)
-        for group in reversed(STAGE_ORDER):
+        for group in reversed(stage_groups(start)):
             moved = [n for n in group if n in start and abs(start[n] - cur[n]) > 1e-3]
             if moved:
                 for n in moved:
                     cur[n] = start[n]
-                back.append((f"to start: {'+'.join(sy.SHORT_NAMES[n] for n in moved)}", dict(cur)))
+                back.append((f"to start: {'+'.join(sy.short(n) for n in moved)}", dict(cur)))
         plan += back
     else:
         plan.append(("back to start", dict(start)))
@@ -303,8 +323,9 @@ def run(plan, speed, rate, send, show, q_start):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--port", default=sy.DEFAULT_PORT)
-    ap.add_argument("--calib", default=str(sy.DEFAULT_CALIB))
+    sy.add_arm_arg(ap)
+    ap.add_argument("--port", default=None, help="default: the arm's port in arms.json")
+    ap.add_argument("--calib", default=None, help="default: calib/<arm>/calib.json")
     ap.add_argument("--dry-run", action="store_true", help="read the start pose, show the plan in MeshCat, never enable torque")
     ap.add_argument("--no-viz", action="store_true")
     ap.add_argument("--joints", default="pan,lift,elbow,f_roll,w_flex,w_roll,grip")
@@ -320,20 +341,24 @@ def main():
     ap.add_argument("--acc", type=int, default=20, help="motor acceleration, x100 ticks/s^2")
     ap.add_argument("--rate", type=float, default=40.0)
     ap.add_argument("--yes", action="store_true", help="don't wait for Enter before enabling torque")
-    ap.add_argument("--home", default=str(sy.HERE / "calib" / "home.json"), help="home pose JSON (rad)")
+    ap.add_argument("--home", default=None, help="home pose JSON (rad); default calib/<arm>/home.json")
     ap.add_argument("--no-home", action="store_true", help="wiggle around the start pose instead of home")
     ap.add_argument("--save-home", action="store_true", help="record the arm's current pose (read-only) as home and exit")
     args = ap.parse_args()
 
-    joints = sy.urdf_joints()
-    calib = sy.load_calib(args.calib)
-    which = [ALIASES.get(j.strip(), j.strip()) for j in args.joints.split(",") if j.strip()]
-    limp = [ALIASES.get(j.strip(), j.strip()) for j in args.limp.split(",") if j.strip()]
+    cfg = sy.arm_config(args.arm)
+    args.calib = args.calib or str(cfg.calib)
+    args.home = args.home or str(cfg.home)
+    joints = sy.urdf_joints(cfg.urdf)
+    calib = sy.load_calib(args.calib, cfg.prefix)
+    which = [cfg.by_short(j.strip()) for j in args.joints.split(",") if j.strip()]
+    limp = [cfg.by_short(j.strip()) for j in args.limp.split(",") if j.strip()]
     if limp:
-        print("Left limp (not powered):", [sy.SHORT_NAMES.get(n, n) for n in limp])
-    arm = Arm(args.port, calib, joints, limp)
+        print("Left limp (not powered):", [sy.short(n) for n in limp])
+    arm = Arm(cfg, calib, joints, limp, port=args.port)
+    print(f"{cfg.side} arm on {args.port or cfg.port}")
     which = [n for n in which if n in arm.names]
-    viewer = None if args.no_viz else sy.Viewer()
+    viewer = None if args.no_viz else sy.Viewer(cfg.urdf)
 
     t0 = arm.ticks()
     q0 = {n: arm.q_of(n, t) for n, t in t0.items()}
@@ -344,7 +369,7 @@ def main():
         json.dump(rec, open(args.home, "w"), indent=4)
         print(f"Saved home -> {args.home}:")
         for n in arm.names:
-            print(f"  {sy.SHORT_NAMES[n]:7s} {rec[n]:+.3f}" + ("  (clamped into limits)" if abs(rec[n] - q0[n]) > 1e-3 else ""))
+            print(f"  {sy.short(n):7s} {rec[n]:+.3f}" + ("  (clamped into limits)" if abs(rec[n] - q0[n]) > 1e-3 else ""))
         arm.close()
         return
     print("\nStart pose:")
@@ -362,14 +387,14 @@ def main():
             pulled.append(n)
         elif abs(arm.clamp_q(n, q0[n]) - q0[n]) > 1e-3:
             note = "  <- outside URDF limits: first move brings it inside"
-        print(f"  {sy.SHORT_NAMES[n]:7s} ID {arm.id[n]}  tick {t0[n]:5d}  q {q0[n]:+.2f}{note}")
+        print(f"  {sy.short(n):7s} ID {arm.id[n]}  tick {t0[n]:5d}  q {q0[n]:+.2f}{note}")
 
     home = None
     if not args.no_home:
         home = {k: float(v) for k, v in json.load(open(args.home)).items() if not k.startswith("_")}
-        print(f"\nHome ({args.home}): " + ", ".join(f"{sy.SHORT_NAMES.get(k, k)}={v:+.2f}" for k, v in home.items()))
+        print(f"\nHome ({args.home}): " + ", ".join(f"{sy.short(k)}={v:+.2f}" for k, v in home.items()))
     if refuse:
-        print("\nRefusing to move: " + ", ".join(sy.SHORT_NAMES[n] for n in refuse) + " started outside its safe range.\n"
+        print("\nRefusing to move: " + ", ".join(sy.short(n) for n in refuse) + " started outside its safe range.\n"
               "For wrist roll a reading like this usually means it is past the encoder seam on the cable side;\n"
               "commanding it would wind the cable further. Turn it back toward camera-up by hand and rerun.")
         arm.close()
@@ -393,7 +418,7 @@ def main():
     print(f"\nTorque limits: arm {args.torque}/1000, gripper {args.grip_torque}/1000; "
           f"speed <= {args.speed} rad/s, motor cap {args.goal_speed} ticks/s.")
     if pulled:
-        print("On enable, these move by themselves to their motor limit:", [sy.SHORT_NAMES[n] for n in pulled])
+        print("On enable, these move by themselves to their motor limit:", [sy.short(n) for n in pulled])
     if not args.yes:
         input("Clear the area. Press Enter to enable torque and start (Ctrl-C to abort) ")
 

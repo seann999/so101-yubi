@@ -15,8 +15,8 @@ If run in a terminal (TTY), keys:
     d : flip direction of the joint that moved last (writes the calib file)
     q : quit
 
-    uv run python live_viz.py                      # defaults: port, calib/right_arm.json
-    uv run python live_viz.py --calib calib/foo.json
+    uv run python live_viz.py --arm left           # defaults: the arm's port, calib/left/calib.json
+    uv run python live_viz.py --arm left --calib calib/foo.json
 """
 import argparse
 import json
@@ -59,18 +59,23 @@ class Keys:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", default=sy.DEFAULT_PORT)
+    sy.add_arm_arg(ap)
+    ap.add_argument("--port", default=None, help="default: the arm's port in arms.json")
     ap.add_argument("--baud", type=int, default=1_000_000)
-    ap.add_argument("--calib", default=str(sy.DEFAULT_CALIB))
-    ap.add_argument("--urdf", default=str(sy.URDF_PATH))
+    ap.add_argument("--calib", default=None, help="default: calib/<arm>/calib.json")
+    ap.add_argument("--urdf", default=None, help="default: the arm's URDF")
     ap.add_argument("--rate", type=float, default=30.0)
     ap.add_argument("--ids", default="1-7", help="servo IDs to read even without calibration (for MOVING detection)")
     args = ap.parse_args()
 
+    cfg = sy.arm_config(args.arm)
+    args.port = args.port or cfg.port
+    args.calib = args.calib or str(cfg.calib)
+    args.urdf = args.urdf or str(cfg.urdf)
     joints = sy.urdf_joints(args.urdf)
     limits = {n: (lo, hi) for n, lo, hi in joints}
-    calib = sy.load_calib(args.calib)
-    calib_mtime = os.path.getmtime(args.calib)
+    calib = sy.load_calib(args.calib, cfg.prefix) if os.path.exists(args.calib) else {}
+    calib_mtime = os.path.getmtime(args.calib) if os.path.exists(args.calib) else 0.0
 
     port = PortHandler(args.port)
     if not port.openPort() or not port.setBaudRate(args.baud):
@@ -84,9 +89,9 @@ def main():
         _, res, _ = pk.ping(port, sid)
         if res == COMM_SUCCESS:
             alive[n] = sid
-    print("Responding:", [f"{sy.SHORT_NAMES.get(n, n)}(ID {s})" for n, s in alive.items()])
-    print("Not responding:", [f"{sy.SHORT_NAMES.get(n, n)}(ID {jid[n]})" for n in jid if n not in alive])
-    print("Uncalibrated (shown at 0):", [sy.SHORT_NAMES.get(n, n) for n in alive if n not in calib], flush=True)
+    print("Responding:", [f"{sy.short(n)}(ID {s})" for n, s in alive.items()])
+    print("Not responding:", [f"{sy.short(n)}(ID {jid[n]})" for n in jid if n not in alive])
+    print("Uncalibrated (shown at 0):", [sy.short(n) for n in alive if n not in calib], flush=True)
 
     viewer = sy.Viewer(args.urdf)
     for name, lo, hi in joints:
@@ -106,7 +111,7 @@ def main():
                     m = os.path.getmtime(args.calib)
                     if m != calib_mtime:
                         calib_mtime = m
-                        calib = sy.load_calib(args.calib)
+                        calib = sy.load_calib(args.calib, cfg.prefix)
                         print("[calib reloaded]", flush=True)
                 except (OSError, json.JSONDecodeError):
                     pass
@@ -132,7 +137,7 @@ def main():
                         if name not in red_until or red_until[name] < t0:
                             viewer.highlight(name, True)
                             q = viewer.q[viewer.qidx[name]]
-                            print(f"MOVING: {name} ({sy.SHORT_NAMES.get(name, name)}, ID {alive[name]})", flush=True)
+                            print(f"MOVING: {name} ({sy.short(name)}, ID {alive[name]})", flush=True)
                         red_until[name] = t0 + HOLD_RED
                         last_moved = name
                 for name, until in list(red_until.items()):
@@ -151,7 +156,7 @@ def main():
                     print(f"flipped {last_moved} -> drive_mode {full[last_moved]['drive_mode']}", flush=True)
 
                 if step % int(args.rate) == 0:
-                    print(" | ".join(f"{sy.SHORT_NAMES.get(n, n)}={viewer.q[viewer.qidx[n]]:+.2f}({raw.get(n, '--')})"
+                    print(" | ".join(f"{sy.short(n)}={viewer.q[viewer.qidx[n]]:+.2f}({raw.get(n, '--')})"
                                      for n, _, _ in joints), flush=True)
                 step += 1
                 time.sleep(max(0.0, dt - (time.time() - t0)))

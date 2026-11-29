@@ -3,9 +3,10 @@
 
 Handy after a crash that left the servos stiff.
 
-    uv run python torque_off.py
+    uv run python torque_off.py --arm left
 """
 import argparse
+import so107_yubi as sy
 from scservo_sdk import PortHandler, PacketHandler, COMM_SUCCESS
 
 ADDR_TORQUE_ENABLE = 40
@@ -13,10 +14,13 @@ ADDR_TORQUE_ENABLE = 40
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", default="/dev/tty.usbmodem58FD0163331")
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--arm", choices=sy.SIDES, help="which arm (its port from arms.json)")
+    g.add_argument("--port", help="serial port, e.g. for an arm not in arms.json yet")
     ap.add_argument("--baud", type=int, default=1_000_000)
     ap.add_argument("--ids", type=str, default="1-10")
     args = ap.parse_args()
+    args.port = args.port or sy.arm_config(args.arm).port
 
     ids = []
     for part in args.ids.split(","):

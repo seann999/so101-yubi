@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-build_urdf.py — SO107 right arm (SO-101 + forearm roll) with the YUBI Lite SP gripper.
+build_urdf.py — SO107 arm (SO-101 + forearm roll) with the YUBI Lite SP gripper, for one
+side of the bimanual setup (--side left|right; as-built options from ../arms.json).
+
+Built from SO107_right_single.urdf (both arms are the same build), then every link / joint
+name gets the side's prefix (right_link5 below is left_link5 on the left arm, etc.).
 
 Takes the arm from the SO107 URDF (Lerobot-SO100-Arm, Fusion360 export) up to the
 wrist-roll link `right_link5`, drops its stock gripper (L6_1 fixed jaw / L7_1 moving
@@ -28,11 +32,12 @@ sim's `gripperframe` site), right_yubi_camera (MuJoCo convention: looks along -z
 right_yubi_camera_optical (ROS optical: z forward, x right, y down).
 
 Usage:
-    python description/build_urdf.py \
+    python description/build_urdf.py --side left \
         --so107 ../alohamini_interface/Lerobot-SO100-Arm/hardware/SO107_urdf_description \
         --yubi  ~/workspace/yubi-lite-sp/sim/so101_yubi
 """
 import argparse
+import json
 import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -48,7 +53,7 @@ ROLL_FIT_DEG = -2.8
 # (the horn pattern allows 0/90/180/270). Positive = counter-clockwise looking at the
 # gripper from its fingertips back toward the wrist (right-hand rule about link5 +y).
 # +90: with wrist roll (ID 6) re-centred so camera-up reads tick 2048, this makes
-# right_joint6 = 0 the camera-up pose (camera above the fingers).
+# right_joint6 = 0 the camera-up pose (camera above the fingers). Default; per arm in ../arms.json.
 MOUNT_DEG = 90.0
 # As built, two brackets sit on their parent motor with the horn-side and back-side arms
 # swapped vs the SO107 CAD: a 180 deg turn about the link's long axis (parallel to the
@@ -57,7 +62,8 @@ MOUNT_DEG = 90.0
 # is turned with it, so everything distal turns 180 deg about that roll axis.
 #   right_link3: elbow (ID 3) -> forearm roll (ID 4) bracket
 #   right_link4: wrist flex (ID 5) -> wrist roll (ID 6) bracket
-FLIPPED_LINKS = {"right_link3": -0.018, "right_link4": 0.018}
+# Per arm in ../arms.json "build": {"flipped_links": {"link3": -0.018, "link4": 0.018}, "mount_deg": 90}
+# (that is the left arm; offsets are the bracket's x in the link frame).
 BASE_MAP = np.column_stack([[1, 0, 0], [0, 0, -1], [0, 1, 0]]).astype(float)
 
 ARM_MESHES = ["BASE_1", "L1_1", "L2_1", "L3_1", "L4_1", "L5_1"]  # L6_1/L7_1 = stock gripper, dropped
@@ -160,11 +166,21 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--so107", required=True, help="SO107_urdf_description dir (has urdf/ and meshes/)")
     ap.add_argument("--yubi", required=True, help="yubi-lite-sp sim/so101_yubi dir (so101_yubi.xml + assets/)")
-    ap.add_argument("--out", default=str(HERE / "urdf" / "so107_yubi_right.urdf"))
-    ap.add_argument("--no-flips", action="store_true", help="use the SO107 CAD's bracket orientations (no FLIPPED_LINKS)")
-    ap.add_argument("--mount-deg", type=float, default=MOUNT_DEG,
-                    help="gripper rotation on the wrist horn vs the YUBI sim (deg about link5 +y)")
+    ap.add_argument("--side", required=True, choices=("left", "right"))
+    ap.add_argument("--out", default=None, help="default urdf/so107_yubi_<side>.urdf")
+    ap.add_argument("--no-flips", action="store_true", help="use the SO107 CAD's bracket orientations (ignore flipped_links)")
+    ap.add_argument("--mount-deg", type=float, default=None,
+                    help="gripper rotation on the wrist horn vs the YUBI sim (deg about link5 +y); default from arms.json")
     args = ap.parse_args()
+    build = json.load(open(HERE.parent / "arms.json"))[args.side].get("build")
+    if build is None and not (args.no_flips and args.mount_deg is not None):
+        raise SystemExit(f"arms.json has no as-built options for the {args.side} arm yet: add its \"build\" "
+                         f"(flipped_links, mount_deg), or pass --no-flips --mount-deg N")
+    build = build or {}
+    flipped = {} if args.no_flips else {f"right_{k}": v for k, v in build.get("flipped_links", {}).items()}
+    mount_deg = args.mount_deg if args.mount_deg is not None else build.get("mount_deg", MOUNT_DEG)
+    if args.out is None:
+        args.out = str(HERE / "urdf" / f"so107_yubi_{args.side}.urdf")
 
     so107 = Path(args.so107).expanduser()
     yubi = Path(args.yubi).expanduser()
@@ -190,7 +206,7 @@ def main():
     for m in ARM_MESHES:
         shutil.copy2(so107 / "meshes" / f"{m}.stl", mesh_out / f"{m}.stl")
 
-    for link_name, x0 in ({} if args.no_flips else FLIPPED_LINKS).items():
+    for link_name, x0 in flipped.items():
         flip_link(robot, link_name, np.diag([-1.0, 1.0, -1.0]), np.array([2 * x0, 0.0, 0.0]))
 
     # ---- gripper: from the YUBI MJCF ----
@@ -213,7 +229,7 @@ def main():
         for mesh in used:
             shutil.copy2(yubi / "assets" / meshfile[mesh], mesh_out / f"{mesh}.stl")
 
-    R_mount = Ry(ROLL_FIT_DEG + args.mount_deg) @ BASE_MAP
+    R_mount = Ry(ROLL_FIT_DEG + mount_deg) @ BASE_MAP
     grip = sub(robot, "link", name="right_yubi_gripper")
     add_inertial(grip, gbody.find("inertial"))
     body_meshes(gbody, grip)
@@ -250,6 +266,15 @@ def main():
     sub(robot, "link", name="right_yubi_camera_optical")
     fixed_joint(robot, "right_yubi_camera_optical_joint", "right_yubi_camera", "right_yubi_camera_optical",
                 (0, 0, 0), (np.pi, 0, 0))
+
+    # side prefix on every link / joint name (the source and everything above use right_)
+    robot.set("name", f"so107_yubi_{args.side}")
+    if args.side != "right":
+        for el in robot.iter():
+            for attr in ("name", "link", "joint"):
+                v = el.get(attr)
+                if v and v.startswith("right_"):
+                    el.set(attr, args.side + "_" + v[len("right_"):])
 
     ET.indent(robot, space="  ")
     header = ("<?xml version='1.0' encoding='utf-8'?>\n"

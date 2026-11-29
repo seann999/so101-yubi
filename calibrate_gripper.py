@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 calibrate_gripper.py — find the YUBI gripper's closed position by gently closing it
-with the motor, then write right_joint7 into the calibration JSON.
+with the motor, then write <arm>_joint7 into the calibration JSON.
 
 Safety: Torque_Limit (RAM, addr 48) is set low (default 15 %) before torque is enabled,
 the goal is set to the present position first (no jump), the goal then creeps in small
@@ -9,19 +9,20 @@ steps, and it stops as soon as the fingers stall (position lags the goal), the c
 passes a cutoff, or travel exceeds what the gripper can physically do. Torque is always
 switched off at the end (also on Ctrl-C / errors). Nothing is written to EEPROM.
 
-The URDF says right_joint7 = -0.1134 rad with the pads touching and 0.6632 rad at
+The URDF says <arm>_joint7 = -0.1134 rad with the pads touching and 0.6632 rad at
 38 deg open (2 deg short of the hard stop), i.e. 0.7766 rad = ~506 ticks. So only the
 closed tick and the opening direction are measured; the open end follows from that,
 and the motor never has to be driven into the open hard stop.
 
-    uv run python calibrate_gripper.py nudge +40        # move 40 ticks and back: did it open or close?
-    uv run python calibrate_gripper.py close --dir -1   # close toward decreasing ticks, write calib
+    uv run python calibrate_gripper.py nudge +40 --arm right        # move 40 ticks and back: did it open or close?
+    uv run python calibrate_gripper.py close --dir -1 --arm right   # close toward decreasing ticks, write calib
 """
 import argparse
 import json
 import math
 import sys
 import time
+from pathlib import Path
 
 from scservo_sdk import PortHandler, PacketHandler, COMM_SUCCESS
 
@@ -33,19 +34,30 @@ ADDR_TORQUE_LIMIT = 48
 ADDR_MIN_ANGLE = 9
 ADDR_MAX_ANGLE = 11
 ADDR_PRESENT_CURRENT = 69  # 2 bytes, sign bit 15, units 6.5 mA
-JOINT = "right_joint7"
 
 
 class Motor:
-    def __init__(self, port, sid, baud=1_000_000):
+    def __init__(self, cfg, sid, port=None, baud=1_000_000):
+        """cfg: sy.ArmConfig; the servo models on the port must match it (wrong cable / --arm)."""
+        port = port or cfg.port
         self.ph = PortHandler(port)
         if not self.ph.openPort() or not self.ph.setBaudRate(baud):
             raise SystemExit(f"Could not open {port}")
         self.pk = PacketHandler(0)
+        try:
+            sy.check_models(cfg, self._ping_model, port)
+        except SystemExit:
+            self.ph.closePort()
+            raise
+        print(f"{cfg.side} arm on {port}")
         self.sid = sid
         _, res, _ = self.pk.ping(self.ph, sid)
         if res != COMM_SUCCESS:
             raise SystemExit(f"ID {sid} not responding")
+
+    def _ping_model(self, sid):
+        model, res, _ = self.pk.ping(self.ph, sid)
+        return model if res == COMM_SUCCESS else None
 
     def r2(self, addr):
         for _ in range(5):
@@ -124,15 +136,17 @@ def main():
     c = sub.add_parser("close")
     c.add_argument("--dir", type=int, choices=[-1, 1], required=True, help="tick direction that CLOSES")
     for p in (n, c):
-        p.add_argument("--port", default=sy.DEFAULT_PORT)
+        sy.add_arm_arg(p)
+        p.add_argument("--port", default=None, help="default: the arm's port in arms.json")
         p.add_argument("--id", type=int, default=7)
         p.add_argument("--torque-limit", type=int, default=150, help="0-1000 (RAM); default 15%%")
         p.add_argument("--current-cut", type=float, default=600.0, help="mA")
-    c.add_argument("--calib", default=str(sy.DEFAULT_CALIB))
+    c.add_argument("--calib", default=None, help="default: calib/<arm>/calib.json")
     c.add_argument("--step", type=int, default=4, help="ticks per 20 ms step")
     args = ap.parse_args()
 
-    m = Motor(args.port, args.id)
+    cfg = sy.arm_config(args.arm)
+    m = Motor(cfg, args.id, port=args.port)
     lo_lim, hi_lim = m.r2(ADDR_MIN_ANGLE), m.r2(ADDR_MAX_ANGLE)
     try:
         start = m.arm(args.torque_limit)
@@ -172,10 +186,15 @@ def main():
             print(f"  WARNING: open end is outside the motor's position limits {lo_lim}..{hi_lim}: "
                   f"commanding it fully open would stop short. (EEPROM limits not changed.)")
 
-        full = json.load(open(args.calib))
-        full[JOINT] = entry
-        json.dump(full, open(args.calib, "w"), indent=4)
-        print(f"  wrote {JOINT} -> {args.calib}: {entry}")
+        calib_path = args.calib or str(cfg.calib)
+        try:
+            full = json.load(open(calib_path))
+        except FileNotFoundError:
+            full = {}
+        full[cfg.grip] = entry
+        Path(calib_path).parent.mkdir(parents=True, exist_ok=True)
+        json.dump(full, open(calib_path, "w"), indent=4)
+        print(f"  wrote {cfg.grip} -> {calib_path}: {entry}")
     except KeyboardInterrupt:
         print("\n  interrupted")
     finally:

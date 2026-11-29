@@ -13,11 +13,12 @@ Use this to confirm which IDs are alive, what models they are, and whether the
 "Input voltage error" the higher-level scripts report reflects a genuinely low
 supply voltage vs. a stale/transient flag.
 
-    uv run python scan_servos.py
-    uv run python scan_servos.py --port /dev/tty.usbmodem58FD0163331 --ids 1-10 --baud 1000000
+    uv run python scan_servos.py --arm left
+    uv run python scan_servos.py --port /dev/tty.usbmodemXXXX --ids 1-10 --baud 1000000
 """
 
 import argparse
+import so107_yubi as sy
 from scservo_sdk import PortHandler, PacketHandler, COMM_SUCCESS
 
 ADDR_PRESENT_POSITION = 56
@@ -55,10 +56,13 @@ def parse_ids(spec: str):
 
 def main():
     ap = argparse.ArgumentParser(description="Scan Feetech STS servos on a bus.")
-    ap.add_argument("--port", default="/dev/tty.usbmodem58FD0163331", help="Serial port")
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--arm", choices=sy.SIDES, help="which arm (its port from arms.json)")
+    g.add_argument("--port", help="serial port, e.g. for an arm not in arms.json yet")
     ap.add_argument("--baud", type=int, default=1_000_000, help="Baudrate (default 1000000).")
     ap.add_argument("--ids", type=str, default="1-10", help="IDs to scan, e.g. '1-10' or '1,2,3'.")
     args = ap.parse_args()
+    args.port = args.port or sy.arm_config(args.arm).port
 
     ph = PortHandler(args.port)
     pk = PacketHandler(0)  # protocol_end=0 for STS

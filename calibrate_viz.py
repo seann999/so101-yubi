@@ -3,16 +3,18 @@
 calibrate_viz.py — interactive, visual range/direction calibration for the SO107 + YUBI arm.
 
 Adapted from alohamini_interface/calibrate_arm_viz.py, using this repo's URDF
-(description/urdf/so107_yubi_right.urdf) and Viewer. The YUBI inner finger is a
-mimic joint, so it is not calibrated: only right_joint1..7 are.
+(description/urdf/so107_yubi_<arm>.urdf) and Viewer. The YUBI inner finger is a
+mimic joint, so it is not calibrated: only <arm>_joint1..7 are.
 
 Opens a MeshCat twin driven live from the encoders using the calibration being built.
 Torque is switched OFF on all detected servos (arm goes limp: support it!).
 
-    uv run python calibrate_viz.py                       # refines calib/right_arm.json
-    uv run python calibrate_viz.py --out calib/new.json  # start a fresh file
+    uv run python calibrate_viz.py --arm left                       # refines calib/left/calib.json
+    uv run python calibrate_viz.py --arm left --out calib/new.json  # start a fresh file
 
-Gripper (right_joint7): the URDF range is -0.113 rad (pads touching) .. 0.663 rad
+Refuses to start if the servo models on the port don't match the arm (arms.json).
+
+Gripper (<arm>_joint7): the URDF range is -0.113 rad (pads touching) .. 0.663 rad
 (38 deg open). Sweep from fully closed to fully open; if the twin opens when the real
 gripper closes, press d.
 
@@ -98,16 +100,21 @@ class KeyPoller:
 
 def main():
     ap = argparse.ArgumentParser(description="Interactive visual SO10x arm calibration.")
-    ap.add_argument("--port", default=sy.DEFAULT_PORT)
+    sy.add_arm_arg(ap)
+    ap.add_argument("--port", default=None, help="default: the arm's port in arms.json")
     ap.add_argument("--baud", type=int, default=1_000_000)
     ap.add_argument("--ids", type=str, default="1-8")
-    ap.add_argument("--urdf", type=str, default=str(sy.URDF_PATH))
-    ap.add_argument("--side-prefix", type=str, default="right_")
-    ap.add_argument("--out", type=str, default=str(sy.DEFAULT_CALIB))
+    ap.add_argument("--urdf", type=str, default=None, help="default: the arm's URDF")
+    ap.add_argument("--out", type=str, default=None, help="default: calib/<arm>/calib.json")
     ap.add_argument("--load", type=str, default=None,
                     help="Preload an existing calibration JSON to refine (keeps ids/drive_mode/ranges).")
     ap.add_argument("--rate", type=float, default=30.0)
     args = ap.parse_args()
+    cfg = sy.arm_config(args.arm)
+    args.port = args.port or cfg.port
+    args.urdf = args.urdf or str(cfg.urdf)
+    args.out = args.out or str(cfg.calib)
+    args.side_prefix = cfg.prefix
 
     urdf_joints = sy.urdf_joints(args.urdf, args.side_prefix)
     joint_names = [j[0] for j in urdf_joints]
@@ -123,6 +130,17 @@ def main():
     pk = PacketHandler(0)
     if not ph.openPort() or not ph.setBaudRate(args.baud):
         raise SystemExit(f"Failed to open {args.port} @ {args.baud}")
+
+    def ping_model(sid):
+        model, res, _ = pk.ping(ph, sid)
+        return model if res == COMM_SUCCESS else None
+
+    try:
+        sy.check_models(cfg, ping_model, args.port)   # z / c write EEPROM: be sure this is the right arm
+    except SystemExit:
+        ph.closePort()
+        raise
+    print(f"{cfg.side} arm on {args.port}")
     present = []
     for sid in parse_ids(args.ids):
         _, comm, _ = pk.ping(ph, sid)
@@ -349,6 +367,7 @@ def save(calib, limits, out_path):
         print(f"\n[save] nothing calibrated this session — left {out_path} untouched.")
         return
 
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     # If the existing file has MORE joints than we're about to write, don't silently
     # shrink it: back it up first so a partial session can't destroy a full one.
     if os.path.isfile(out_path):

@@ -9,7 +9,7 @@ to check whether it tracks its goal or runs away.
   - Every sample is logged (time, goal, present, load, current) to --log.
   - Torque off at the end, on Ctrl-C and on any error. No EEPROM writes.
 
-    uv run python test_roll_powered.py
+    uv run python test_roll_powered.py --arm left
 """
 import argparse
 import time
@@ -22,14 +22,15 @@ ADDR_PRESENT_LOAD = 60
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", default=sy.DEFAULT_PORT)
+    sy.add_arm_arg(ap)
+    ap.add_argument("--port", default=None, help="default: the arm's port in arms.json")
     ap.add_argument("--id", type=int, default=6)
     ap.add_argument("--torque", type=int, default=100, help="Torque_Limit 0-1000 (RAM)")
     ap.add_argument("--cut", type=int, default=50, help="ticks of tracking error that cut torque")
     ap.add_argument("--log", default="roll_test.log")
     args = ap.parse_args()
 
-    m = Motor(args.port, args.id)
+    m = Motor(sy.arm_config(args.arm), args.id, port=args.port)
     log = open(args.log, "w")
     log.write("t goal pos load current_mA\n")
     k = 4096 / 360.0
