@@ -4,35 +4,41 @@
         "drive_mode": 0,
         "homing_offset": -1382,
         "range_min": 673,
-        "range_max": 3439
+        "range_max": 3439,
+        "zero_tick": 2056.0
     },
     "left_joint2": {
         "id": 2,
         "drive_mode": 0,
         "homing_offset": -386,
         "range_min": 1040,
-        "range_max": 3186
+        "range_max": 3186,
+        "zero_tick": 977.02
     },
     "left_joint3": {
         "id": 3,
         "drive_mode": 0,
         "homing_offset": 1535,
         "range_min": 1058,
-        "range_max": 3044
+        "range_max": 3044,
+        "zero_tick": 3088.72
     },
     "left_joint4": {
         "id": 4,
         "drive_mode": 0,
         "homing_offset": 1879,
         "range_min": 0,
-        "range_max": 4095
+        "range_max": 4095,
+        "center": 2027.02,
+        "full_turn": true
     },
     "left_joint5": {
         "id": 5,
         "drive_mode": 1,
         "homing_offset": 1739,
         "range_min": 868,
-        "range_max": 3229
+        "range_max": 3229,
+        "zero_tick": 1666.58
     },
     "left_joint6": {
         "id": 6,

@@ -209,11 +209,20 @@ def ticks_to_rad(raw, c, lower, upper, clamp=True):
         # exact scale, centred on the middle of the swept range, wrapped to [-pi, pi)
         q = _sign(c) * (raw - _center(c)) * 2 * np.pi / TICKS_PER_TURN
         return (q + np.pi) % (2 * np.pi) - np.pi
+    if "zero_tick" in c:   # exact servo scale (4096 ticks/turn) about a calibrated zero
+        q = _sign(c) * (raw - c["zero_tick"]) * 2 * np.pi / TICKS_PER_TURN
+        return min(max(q, lower), upper) if clamp else q
     span = float(c["range_max"] - c["range_min"]) or 1.0
     a = (raw - c["range_min"]) / span if int(c.get("drive_mode", 0)) == 0 else (c["range_max"] - raw) / span
     if clamp:
         a = min(max(a, 0.0), 1.0)
     return lower + a * (upper - lower)
+
+
+def base_transform():
+    """4x4 pose of the right arm's base in the left arm's base frame (calib/bimanual.json)."""
+    _need(HERE / "calib" / "bimanual.json", "base-to-base calibration", "calibrate the bases")
+    return np.array(json.load(open(HERE / "calib" / "bimanual.json"))["T_left_right"])
 
 
 def soft_limits(c, lower, upper):
@@ -225,6 +234,8 @@ def soft_limits(c, lower, upper):
 def rad_to_ticks(q, c, lower, upper):
     if is_full_turn(c):
         return int(round(_center(c) + _sign(c) * q * TICKS_PER_TURN / (2 * np.pi))) % TICKS_PER_TURN
+    if "zero_tick" in c:
+        return int(round(c["zero_tick"] + _sign(c) * min(max(q, lower), upper) * TICKS_PER_TURN / (2 * np.pi)))
     a = min(max((q - lower) / ((upper - lower) or 1e-9), 0.0), 1.0)
     span = c["range_max"] - c["range_min"]
     raw = c["range_min"] + a * span if int(c.get("drive_mode", 0)) == 0 else c["range_max"] - a * span

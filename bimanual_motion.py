@@ -178,21 +178,9 @@ class Side:
                   f"tip err mm mean {s['tip_mean']:5.1f} max {s['tip_max']:5.1f}")
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--routine", default="shapes,dance")
-    ap.add_argument("--check", action="store_true", help="no hardware: plan and checks only")
-    ap.add_argument("--scale", type=float, default=1.0)
-    ap.add_argument("--bpm", type=float, default=60.0)
-    ap.add_argument("--dance-amp", type=float, default=1.0)
-    ap.add_argument("--max-vel", type=float, default=1.5)
-    ap.add_argument("--speed", type=float, default=0.5)
-    ap.add_argument("--torque", type=int, default=800)
-    ap.add_argument("--grip-torque", type=int, default=250)
-    ap.add_argument("--rate", type=float, default=100.0)
-    ap.add_argument("--no-comp", action="store_true")
-    ap.add_argument("--yes", action="store_true")
-    args = ap.parse_args()
+def run_real(sides, args, preflight=None, guard=None):
+    """Run the planned segments on both connected arms, in step. preflight() -> problems, checked once
+    the start pose is known; guard() is called every streamed cycle and may raise RunawayError."""
     dt = 1.0 / args.rate
 
     def on_signal(*_):
@@ -200,10 +188,6 @@ def main():
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGHUP, on_signal)
 
-    routines = []
-    for r in [s.strip() for s in args.routine.split(",") if s.strip()]:
-        routines += SHAPES if r == "shapes" else [r]
-    sides = [Side(s, args) for s in sy.SIDES]
     pool = ThreadPoolExecutor(2)
     status = "aborted"
 
@@ -264,14 +248,9 @@ def main():
         return out
 
     try:
-        if not args.check:
-            for s in sides:
-                s.connect()
-        problems = [p for s in sides for p in s.plan(routines)]
-        if args.check or problems:
-            print("Problems:\n  " + "\n  ".join(problems) if problems else "Checks passed.")
-            return
         problems = [p for s in sides for p in s.prepare()]
+        if not problems and preflight:
+            problems = preflight()
         if problems:
             print("Not running:\n  " + "\n  ".join(problems))
             return
@@ -294,6 +273,8 @@ def main():
                 t = time.time() - t0
                 i = int(t / dt)
                 both(lambda s: s.send_sample(s.segs[k]["qs"], i, t))
+                if guard:
+                    guard()
                 sent += 1
                 if i >= n - 1:
                     break
@@ -323,6 +304,38 @@ def main():
         for s in sides:
             s.finish(status)
         pool.shutdown()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--routine", default="shapes,dance")
+    ap.add_argument("--check", action="store_true", help="no hardware: plan and checks only")
+    ap.add_argument("--scale", type=float, default=1.0)
+    ap.add_argument("--bpm", type=float, default=60.0)
+    ap.add_argument("--dance-amp", type=float, default=1.0)
+    ap.add_argument("--max-vel", type=float, default=1.5)
+    ap.add_argument("--speed", type=float, default=0.5)
+    ap.add_argument("--torque", type=int, default=800)
+    ap.add_argument("--grip-torque", type=int, default=250)
+    ap.add_argument("--rate", type=float, default=100.0)
+    ap.add_argument("--no-comp", action="store_true")
+    ap.add_argument("--yes", action="store_true")
+    args = ap.parse_args()
+
+    routines = []
+    for r in [s.strip() for s in args.routine.split(",") if s.strip()]:
+        routines += SHAPES if r == "shapes" else [r]
+    sides = [Side(s, args) for s in sy.SIDES]
+    if not args.check:
+        for s in sides:
+            s.connect()
+    problems = [p for s in sides for p in s.plan(routines)]
+    if args.check or problems:
+        print("Problems:\n  " + "\n  ".join(problems) if problems else "Checks passed.")
+        for s in sides:
+            s.finish("not run")
+        return
+    run_real(sides, args)
 
 
 if __name__ == "__main__":
