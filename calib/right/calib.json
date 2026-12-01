@@ -1,0 +1,59 @@
+{
+    "right_joint1": {
+        "id": 1,
+        "drive_mode": 0,
+        "homing_offset": 1516,
+        "range_min": 664,
+        "range_max": 3430
+    },
+    "right_joint2": {
+        "id": 2,
+        "drive_mode": 0,
+        "homing_offset": -698,
+        "range_min": 1073,
+        "range_max": 3219
+    },
+    "right_joint3": {
+        "id": 3,
+        "drive_mode": 0,
+        "homing_offset": 1127,
+        "range_min": 1010,
+        "range_max": 2996
+    },
+    "right_joint4": {
+        "id": 4,
+        "drive_mode": 0,
+        "homing_offset": 613,
+        "range_min": 0,
+        "range_max": 4095,
+        "center": 2047,
+        "full_turn": true,
+        "soft_min": -2.618,
+        "soft_max": 2.618
+    },
+    "right_joint5": {
+        "id": 5,
+        "drive_mode": 1,
+        "homing_offset": -1076,
+        "range_min": 845,
+        "range_max": 3206
+    },
+    "right_joint6": {
+        "id": 6,
+        "drive_mode": 0,
+        "homing_offset": -669,
+        "range_min": 0,
+        "range_max": 4095,
+        "center": 2047,
+        "full_turn": true,
+        "soft_min": -1.2217,
+        "soft_max": 2.618
+    },
+    "right_joint7": {
+        "id": 7,
+        "drive_mode": 0,
+        "homing_offset": -1276,
+        "range_min": 2022,
+        "range_max": 2528
+    }
+}
